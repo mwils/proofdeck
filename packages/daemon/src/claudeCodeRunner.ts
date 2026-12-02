@@ -1,0 +1,213 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import type { AgentEvent, AgentRunner, StartOptions } from './agentRunner';
+import { tail } from './shell';
+
+/*
+ * AgentRunner over Claude Code's headless mode:
+ *
+ *   claude -p --output-format stream-json --input-format stream-json --verbose
+ *
+ * The CLI is driven as a subprocess; no vendor SDK is imported. Prompts and
+ * mid-turn messages go in as JSON lines on stdin, and everything the agent
+ * does comes back as JSON lines on stdout, which ClaudeStreamParser maps to
+ * AgentEvents. Each turn is one process; later turns use --resume.
+ */
+
+export interface ClaudeCodeRunnerOptions {
+  /** Executable to run. Default: `claude`. */
+  command?: string;
+  /** Arguments placed before the ones this runner adds (used by tests to run a stub). */
+  commandArgs?: string[];
+  /**
+   * How the agent's tool use is authorised. Default `acceptEdits`: it may edit
+   * files in the worktree, but shell commands are refused unless listed in
+   * `allowedTools`.
+   */
+  permissionMode?: string;
+  /** Extra tools to allow without asking, e.g. `Bash(pnpm test:*)`. */
+  allowedTools?: string[];
+  extraArgs?: string[];
+  /** How long interrupt() waits after SIGINT before killing the process. */
+  killAfterMs?: number;
+}
+
+const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null;
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+
+/** Tool results carry either a string or a list of content blocks. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((block: unknown) => (isObject(block) && block.type === 'text' ? text(block.text) : ''))
+    .join('');
+}
+
+/** Maps Claude Code stream-json lines to AgentEvents. Stateful: pairs each tool call with its result. */
+export class ClaudeStreamParser {
+  private readonly pending = new Map<string, { name: string; input: Json; startedAt: number }>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  parse(line: string): AgentEvent[] {
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return [];
+    }
+    if (!isObject(message)) return [];
+
+    switch (message.type) {
+      case 'system':
+        return message.subtype === 'init' && typeof message.session_id === 'string'
+          ? [{ type: 'session', sessionId: message.session_id }]
+          : [];
+      case 'assistant':
+        return this.assistant(message);
+      case 'user':
+        return this.user(message);
+      case 'result':
+        return [{ type: 'result', text: text(message.result), isError: message.is_error === true }];
+      default:
+        return [];
+    }
+  }
+
+  private blocks(message: Json): Json[] {
+    const content = isObject(message.message) ? message.message.content : undefined;
+    return Array.isArray(content) ? content.filter(isObject) : [];
+  }
+
+  private assistant(message: Json): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    for (const block of this.blocks(message)) {
+      if (block.type === 'text' && text(block.text).trim() !== '') {
+        events.push({ type: 'message', text: text(block.text) });
+      } else if (block.type === 'tool_use' && typeof block.id === 'string') {
+        this.pending.set(block.id, {
+          name: text(block.name),
+          input: isObject(block.input) ? block.input : {},
+          startedAt: this.now(),
+        });
+      }
+    }
+    return events;
+  }
+
+  private user(message: Json): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    for (const block of this.blocks(message)) {
+      if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+      const call = this.pending.get(block.tool_use_id);
+      if (!call) continue;
+      this.pending.delete(block.tool_use_id);
+      const failed = block.is_error === true;
+      const output = resultText(block.content);
+
+      if (call.name === 'Bash') {
+        // The CLI reports a failed command as an error result starting "Exit code N".
+        const exitCode = failed ? Number(/^Exit code (\d+)/.exec(output)?.[1] ?? 1) : 0;
+        events.push({
+          type: 'command',
+          command: text(call.input.command),
+          exitCode,
+          durationMs: this.now() - call.startedAt,
+          output: tail(output),
+        });
+      } else if (EDIT_TOOLS.has(call.name) && !failed) {
+        const path = text(call.input.file_path) || text(call.input.notebook_path);
+        const detail = message.tool_use_result;
+        const created = isObject(detail) && detail.type === 'create';
+        if (path) events.push({ type: 'file_edit', path, kind: created ? 'create' : 'modify' });
+      }
+    }
+    return events;
+  }
+}
+
+const userLine = (content: string) =>
+  JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
+
+export class ClaudeCodeRunner implements AgentRunner {
+  private child: ChildProcessWithoutNullStreams | undefined;
+  private sessionId: string | undefined;
+
+  constructor(private readonly options: ClaudeCodeRunnerOptions = {}) {}
+
+  async *start(worktreePath: string, prompt: string, options: StartOptions = {}): AsyncIterable<AgentEvent> {
+    if (this.child) throw new Error('a turn is already running');
+    const resume = this.sessionId ?? options.resumeSessionId;
+    const { allowedTools = [] } = this.options;
+    const args = [
+      ...(this.options.commandArgs ?? []),
+      '-p',
+      '--output-format', 'stream-json',
+      '--input-format', 'stream-json',
+      '--verbose',
+      '--permission-mode', this.options.permissionMode ?? 'acceptEdits',
+      ...(allowedTools.length > 0 ? ['--allowedTools', ...allowedTools] : []),
+      ...(resume ? ['--resume', resume] : []),
+      ...(this.options.extraArgs ?? []),
+    ];
+
+    const child = spawn(this.options.command ?? 'claude', args, { cwd: worktreePath });
+    this.child = child;
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-4000);
+    });
+    child.stdin.on('error', () => {}); // the process may exit before reading everything
+    const exited = new Promise<{ code: number | null; error?: Error }>((resolve) => {
+      child.once('error', (error) => resolve({ code: null, error }));
+      child.once('close', (code) => resolve({ code }));
+    });
+
+    const parser = new ClaudeStreamParser();
+    let finished = false;
+    try {
+      child.stdin.write(userLine(prompt));
+      for await (const line of createInterface({ input: child.stdout })) {
+        for (const event of parser.parse(line)) {
+          if (event.type === 'session') this.sessionId = event.sessionId;
+          if (event.type === 'result') {
+            finished = true;
+            child.stdin.end(); // one turn per process: closing stdin lets it exit
+          }
+          yield event;
+        }
+      }
+      const { code, error } = await exited;
+      if (error) {
+        yield { type: 'error', message: `could not start the agent: ${error.message}` };
+      } else if (!finished && code !== 0 && child.signalCode === null) {
+        yield { type: 'error', message: `agent exited with code ${code}: ${stderr.trim() || 'no output'}` };
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      this.child = undefined;
+    }
+  }
+
+  async interrupt(): Promise<void> {
+    const child = this.child;
+    if (!child) return;
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    child.kill('SIGINT');
+    const timer = setTimeout(() => child.kill('SIGKILL'), this.options.killAfterMs ?? 2000);
+    await closed;
+    clearTimeout(timer);
+  }
+
+  sendMessage(message: string): Promise<void> {
+    const child = this.child;
+    if (!child || !child.stdin.writable) return Promise.reject(new Error('no turn is running'));
+    return new Promise((resolve, reject) => {
+      child.stdin.write(userLine(message), (error) => (error ? reject(error) : resolve()));
+    });
+  }
+}

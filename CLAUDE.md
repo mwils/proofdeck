@@ -1,0 +1,31 @@
+# Agent instructions
+
+This repo is an AI-native development console. The unit of work is a TASK
+(an intent plus an isolated change in flight), not a file.
+
+## Architecture
+
+- packages/daemon: Node + TypeScript. Owns tasks, git worktrees, agent
+  processes, and an append-only event log in SQLite. Headless; no UI code.
+- packages/web: React + TypeScript + Vite. A client of the daemon over
+  WebSocket (events) and HTTP (commands). Holds no source of truth.
+- packages/shared: Zod schemas for every event and command. Both sides
+  import types from here; nothing is defined twice.
+
+## Rules
+
+- Every state change is an event appended to the log. Current state is
+  derived by folding events. The log is also the audit trail, so events
+  are never mutated or deleted.
+- Agents are reached only through the AgentRunner interface. No vendor
+  SDK imports outside its implementations.
+- Each task runs in its own git worktree on its own branch. Nothing
+  writes to the user's working copy.
+- Strict TypeScript, pnpm workspaces, Vitest. Every change ships with
+  tests and must pass typecheck, lint, and test before it is called done.
+
+## Commands
+
+- `pnpm check` runs typecheck, lint, and test across the workspace.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test` run each one alone.
+- `pnpm dev` starts the daemon (port 4317) and the web app together.
