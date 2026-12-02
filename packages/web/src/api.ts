@@ -1,5 +1,14 @@
 import type { z } from 'zod';
 import {
+  APPS_PATH,
+  CreateAppResultSchema,
+  PublishAppVersionResultSchema,
+  REPO_FILE_PATH,
+  RepoFileSchema,
+  appPath,
+  type CreateAppCommand,
+  type PublishAppVersionCommand,
+  type RepoFileQuery,
   AUDIT_PATH,
   ActionResultSchema,
   AuditPageSchema,
@@ -56,6 +65,19 @@ export const api = {
   events: (query: z.input<typeof AuditQuerySchema>) => call(AuditPageSchema, `${AUDIT_PATH}?${auditQueryString(query)}`),
   identity: () => call(IdentitySchema, IDENTITY_PATH),
   rename: (displayName: string) => call(IdentitySchema, IDENTITY_PATH, { displayName }),
+
+  createApp: (command: CreateAppCommand) => call(CreateAppResultSchema, APPS_PATH, command),
+  publishApp: (appId: string, command: PublishAppVersionCommand) =>
+    call(PublishAppVersionResultSchema, appPath(appId, 'versions'), command),
+  activateApp: (appId: string, version: number) => call(ActionResultSchema, appPath(appId, 'activate'), { version }),
+  renameApp: (appId: string, name: string) => call(ActionResultSchema, appPath(appId, 'rename'), { name }),
+  archiveApp: (appId: string) => call(ActionResultSchema, appPath(appId, 'archive'), {}),
+  restoreApp: (appId: string) => call(ActionResultSchema, appPath(appId, 'restore'), {}),
+  readRepoFile: (query: RepoFileQuery) =>
+    call(
+      RepoFileSchema,
+      `${REPO_FILE_PATH}?${new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => typeof entry[1] === 'string')).toString()}`,
+    ),
 };
 
 export type Api = typeof api;

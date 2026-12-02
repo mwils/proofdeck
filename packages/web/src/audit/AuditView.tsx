@@ -209,6 +209,8 @@ export function AuditView(props: {
                 <td className="audit-task">
                   {'taskId' in event ? (
                     <a href={`#/task/${event.taskId}`}>{tasks[event.taskId]?.title ?? event.taskId}</a>
+                  ) : 'appId' in event ? (
+                    <a href={`#/app/${event.appId}`}>app {event.appId.slice(0, 8)}</a>
                   ) : (
                     <span className="muted">change {event.changeId.slice(0, 8)}</span>
                   )}

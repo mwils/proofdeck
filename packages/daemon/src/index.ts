@@ -6,3 +6,5 @@ export { FakeRunner, type FakeScript, type FakeStep, type FakeTurn } from './fak
 export { formatReport, parseReport } from './report';
 export { startServer, type DaemonServer, type ServerOptions } from './server';
 export { TaskError, TaskManager, type TaskManagerOptions } from './taskManager';
+export { AppManager, type AppManagerOptions } from './appManager';
+export { BundleStore, bundleHash } from './bundleStore';

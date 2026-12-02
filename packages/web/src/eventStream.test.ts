@@ -43,6 +43,17 @@ function setup() {
 }
 
 describe('EventStreamClient', () => {
+  it('passes each newly folded event to event listeners once, and never a replayed one', () => {
+    const { client, sendEvents } = setup();
+    const seen: number[] = [];
+    const stop = client.onEvent((event) => seen.push(event.seq));
+    sendEvents(0, log.slice(0, 2));
+    sendEvents(0, log.slice(0, 3));
+    stop();
+    sendEvents(0, log.slice(3));
+    expect(seen).toEqual([1, 2, 3]);
+  });
+
   it('starts from seq 0 and folds what the stream delivers', () => {
     const { client, connections, send, sendEvents } = setup();
     expect(connections[0]!.url).toBe('ws://daemon/events?afterSeq=0');

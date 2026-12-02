@@ -55,6 +55,26 @@ the codebase current as agents change it.
   code runs on it as on a task. The review surface has one code path for
   every origin.
 
+## Apps
+
+Generated mini-apps: small static web apps that run beside proofdeck.
+
+- An app is its own event subject (`appId`), like a task or a change.
+  `AppVersionPublished` names a bundle by hash; the files live in the
+  `app_bundle_files` table of `events.db`, content-addressed and, like the
+  log, never updated or deleted.
+- An app runs in an iframe sandboxed without `allow-same-origin`, and its
+  files are served with a CSP `sandbox` header, so it always has an opaque
+  origin. It reaches proofdeck only through the bridge (`shared/src/apps.ts`,
+  host in `web/src/apps/appBridge.ts`); the daemon refuses an opaque origin
+  on every route except app files and `/apps/sdk.js`.
+- Only the first document in an app frame gets a bridge port. If the frame
+  navigates, the port is closed and never replaced.
+- Repository files are read from git at a ref, and only from repositories
+  proofdeck has run a task in.
+- Apps install with `pnpm --filter @proofdeck/daemon app:install <dir>`.
+  `examples/apps/` holds samples.
+
 ## Commands
 
 - `pnpm check` runs typecheck, lint, and test across the workspace.

@@ -179,5 +179,17 @@ export function describeEvent(event: Event): string {
       return 'Pull request merged';
     case 'PullRequestClosed':
       return 'Pull request closed without merging';
+    case 'AppCreated':
+      return `Created app ${quoted(event.name)}`;
+    case 'AppVersionPublished':
+      return `Published version ${event.version} of the app (${event.files.length} ${event.files.length === 1 ? 'file' : 'files'}${event.builtBy ? ', built by a task' : ''})`;
+    case 'AppVersionActivated':
+      return `Switched the app to version ${event.version}`;
+    case 'AppRenamed':
+      return `Renamed the app to ${quoted(event.name)}`;
+    case 'AppArchived':
+      return 'Archived the app';
+    case 'AppRestored':
+      return 'Restored the app';
   }
 }

@@ -4,6 +4,8 @@ import { EventSchema, type Event, type EventOf, type EventType } from './events'
 
 const stored = { seq: 1, ts: '2026-12-01T10:00:00.000Z', taskId: 't1' };
 const change = { seq: 1, ts: '2026-12-01T10:00:00.000Z', changeId: 'c1' };
+const app = { seq: 1, ts: '2026-12-01T10:00:00.000Z', appId: 'a1' };
+const hash = 'a'.repeat(64);
 const ran = { durationMs: 1200 };
 const long = 'Add a test for the expiry path. '.repeat(10).trim();
 
@@ -161,6 +163,21 @@ const cases: { [T in EventType]: [EventOf<T>, string][] } = {
   ],
   PullRequestMerged: [[{ ...change, type: 'PullRequestMerged', mergeSha: 'm' }, 'Pull request merged']],
   PullRequestClosed: [[{ ...change, type: 'PullRequestClosed' }, 'Pull request closed without merging']],
+  AppCreated: [[{ ...app, type: 'AppCreated', name: 'Triage board' }, 'Created app "Triage board"']],
+  AppVersionPublished: [
+    [
+      { ...app, type: 'AppVersionPublished', version: 2, bundleHash: hash, entry: 'index.html', files: ['index.html', 'app.js'] },
+      'Published version 2 of the app (2 files)',
+    ],
+    [
+      { ...app, type: 'AppVersionPublished', version: 1, bundleHash: hash, entry: 'index.html', files: ['index.html'], builtBy: { taskId: 't1' } },
+      'Published version 1 of the app (1 file, built by a task)',
+    ],
+  ],
+  AppVersionActivated: [[{ ...app, type: 'AppVersionActivated', version: 1 }, 'Switched the app to version 1']],
+  AppRenamed: [[{ ...app, type: 'AppRenamed', name: 'Board' }, 'Renamed the app to "Board"']],
+  AppArchived: [[{ ...app, type: 'AppArchived' }, 'Archived the app']],
+  AppRestored: [[{ ...app, type: 'AppRestored' }, 'Restored the app']],
 };
 
 const table = Object.values(cases).flat() as [Event, string][];

@@ -2,6 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CreateRunner } from './agentRunner';
+import { AppManager } from './appManager';
+import { BundleStore } from './bundleStore';
 import { ClaudeCodeRunner } from './claudeCodeRunner';
 import { GitHubConnector, Poller, resolveGitHubToken } from './connectors';
 import { GitHubMirror } from './connectors/github/mirror';
@@ -43,13 +45,15 @@ mkdirSync(dirname(dbPath), { recursive: true });
 const store = new EventStore(dbPath);
 const tasks = new TaskManager({ store, createRunner, worktreeRoot: join(home, 'worktrees') });
 tasks.recover();
+const bundles = new BundleStore(dbPath);
+const apps = new AppManager({ store, bundles, state: () => tasks.state });
 const identity = new Identity(join(home, 'identity.json'));
 const configPath = join(home, 'config.json');
 const config = loadDaemonConfig(configPath);
 if (config.error) console.warn(config.error);
 const githubLogin = () => config.github.logins[identity.current.id] ?? null;
 
-const server = await startServer({ store, tasks, identity, githubLogin, port });
+const server = await startServer({ store, tasks, apps, identity, githubLogin, port });
 console.log(`proofdeck daemon on http://127.0.0.1:${server.port} (runner: ${runnerKind}, log: ${dbPath})`);
 
 /** The read-only GitHub connector: observe pull requests, mirror their commits, keep their Changes in step. */
@@ -101,7 +105,10 @@ const stopGitHub = await startGitHub();
 
 const shutdown = () => {
   Promise.allSettled([server.close(), tasks.shutdown(), stopGitHub()])
-    .then(() => store.close())
+    .then(() => {
+      bundles.close();
+      store.close();
+    })
     .catch((error: unknown) => console.error(error))
     .finally(() => process.exit(0));
 };

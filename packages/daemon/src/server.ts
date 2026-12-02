@@ -3,6 +3,15 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import type { z } from 'zod';
 import {
+  APPS_PATH,
+  APP_SDK_PATH,
+  APP_SDK_SOURCE,
+  ActivateAppVersionCommandSchema,
+  AppFilePathSchema,
+  CreateAppCommandSchema,
+  PublishAppVersionCommandSchema,
+  REPO_FILE_PATH,
+  RenameAppCommandSchema,
   AUDIT_PATH,
   AuditQuerySchema,
   CreateTaskCommandSchema,
@@ -18,6 +27,7 @@ import {
   type Identity as IdentityResponse,
   type ServerMessage,
 } from '@proofdeck/shared';
+import type { AppManager } from './appManager';
 import { queryAudit } from './audit';
 import type { EventStore } from './eventStore';
 import { Identity } from './identity';
@@ -27,6 +37,8 @@ import { TaskError, type TaskManager } from './taskManager';
 export interface ServerOptions {
   store: EventStore;
   tasks: TaskManager;
+  /** Generated mini-apps. Without it the app routes answer 404. */
+  apps?: AppManager;
   /** Who commands are attributed to. Defaults to an identity that is not saved anywhere. */
   identity?: Identity;
   /** The GitHub login config maps the local person to, if any. */
@@ -50,11 +62,14 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
  * arbitrary web pages. Requests must address it by a loopback name (which
  * defeats DNS rebinding), and browsers must be on a loopback origin.
  */
-function isLocal(req: IncomingMessage): boolean {
+function isLocal(req: IncomingMessage, allowOpaqueOrigin = false): boolean {
   const hostname = (value: string) => value.replace(/:\d+$/, '').toLowerCase();
   if (!LOCAL_HOSTS.has(hostname(req.headers.host ?? ''))) return false;
   const origin = req.headers.origin;
   if (origin === undefined) return true; // not a browser
+  // A sandboxed app frame has an opaque origin and sends "null". It may load
+  // its own files and the SDK, and nothing else.
+  if (origin === 'null') return allowOpaqueOrigin;
   try {
     return LOCAL_HOSTS.has(new URL(origin).hostname.toLowerCase());
   } catch {
@@ -63,10 +78,10 @@ function isLocal(req: IncomingMessage): boolean {
 }
 
 export async function startServer(options: ServerOptions): Promise<DaemonServer> {
-  const { store, tasks, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
+  const { store, tasks, apps, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
 
   const http = createServer((req, res) => {
-    handleHttp({ store, tasks, identity, githubLogin }, req, res).catch((error: unknown) => {
+    handleHttp({ store, tasks, apps, identity, githubLogin }, req, res).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
       } else if (error instanceof TaskError) {
@@ -133,19 +148,20 @@ export async function startServer(options: ServerOptions): Promise<DaemonServer>
 
 const TASK_ROUTE = /^\/tasks\/([^/]+)\/([a-z-]+)$/;
 const CHANGE_ROUTE = /^\/changes\/([^/]+)\/([a-z-]+)$/;
+const APP_ROUTE = /^\/apps\/([^/]+)\/([a-z-]+)$/;
+const APP_FILE_ROUTE = /^\/apps\/([^/]+)\/v\/(\d+)\/(.*)$/;
 
-async function handleHttp(
-  { store, tasks, identity, githubLogin }: Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>>,
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
-  if (!isLocal(req)) {
-    sendJson(res, 403, { error: 'the daemon only accepts requests from this machine' });
-    return;
-  }
+type Handlers = Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>> & Pick<ServerOptions, 'apps'>;
+
+async function handleHttp({ store, tasks, apps, identity, githubLogin }: Handlers, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const { pathname } = url;
   const method = req.method ?? 'GET';
+  const appAsset = method === 'GET' && (pathname === APP_SDK_PATH || APP_FILE_ROUTE.test(pathname));
+  if (!isLocal(req, appAsset)) {
+    sendJson(res, 403, { error: 'the daemon only accepts requests from this machine' });
+    return;
+  }
   // Every command is attributed to the one local person. There is no login.
   const actor = identity.current;
   const ok = () => sendJson(res, 200, { ok: true });
@@ -167,6 +183,46 @@ async function handleHttp(
     const query = AuditQuerySchema.safeParse(Object.fromEntries(url.searchParams));
     if (!query.success) throw new TaskError(400, `invalid audit query: ${query.error.issues.map((i) => i.message).join('; ')}`);
     return sendJson(res, 200, queryAudit(store, query.data));
+  }
+
+  if (method === 'GET' && pathname === APP_SDK_PATH) {
+    return sendAppAsset(res, 'sdk.js', Buffer.from(APP_SDK_SOURCE, 'utf8'), 'no-cache');
+  }
+  const appFile = APP_FILE_ROUTE.exec(pathname);
+  if (apps && appFile && method === 'GET') {
+    const path = appAssetPath(appFile[3]!);
+    const found = path === null ? null : apps.file(decodeURIComponent(appFile[1]!), Number(appFile[2]!), path);
+    if (!found) return sendJson(res, 404, { error: 'not found' });
+    // A version's files never change, so the browser may keep them.
+    return sendAppAsset(res, found.path, found.content, 'public, max-age=31536000, immutable');
+  }
+  if (apps && method === 'POST' && pathname === APPS_PATH) {
+    return sendJson(res, 201, apps.createApp(await readCommand(req, CreateAppCommandSchema), actor));
+  }
+  if (apps && method === 'GET' && pathname === REPO_FILE_PATH) {
+    return sendJson(res, 200, await apps.readFile(Object.fromEntries(url.searchParams)));
+  }
+  const app = APP_ROUTE.exec(pathname);
+  if (apps && app && method === 'POST') {
+    const appId = decodeURIComponent(app[1]!);
+    switch (app[2]!) {
+      case 'versions':
+        return sendJson(res, 201, { version: apps.publish(appId, await readCommand(req, PublishAppVersionCommandSchema), actor) });
+      case 'activate':
+        apps.activate(appId, (await readCommand(req, ActivateAppVersionCommandSchema)).version, actor);
+        return ok();
+      case 'rename':
+        apps.rename(appId, (await readCommand(req, RenameAppCommandSchema)).name, actor);
+        return ok();
+      case 'archive':
+        requireJson(req);
+        apps.archive(appId, actor);
+        return ok();
+      case 'restore':
+        requireJson(req);
+        apps.restore(appId, actor);
+        return ok();
+    }
   }
 
   const change = CHANGE_ROUTE.exec(pathname);
@@ -259,6 +315,51 @@ async function readBody(req: IncomingMessage): Promise<string> {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  svg: 'image/svg+xml',
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/plain; charset=utf-8',
+};
+
+/**
+ * The path inside a bundle a request names: '' for the root, a directory
+ * ending in '/', or a file. null when it is not a safe bundle path.
+ */
+function appAssetPath(raw: string): string | null {
+  let path: string;
+  try {
+    path = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (path === '') return '';
+  const bare = path.endsWith('/') ? path.slice(0, -1) : path;
+  return AppFilePathSchema.safeParse(bare).success ? path : null;
+}
+
+/**
+ * An app's files run in an opaque origin even when opened on their own in a
+ * tab: the CSP sandbox puts them there, so an app can never act as the
+ * proofdeck page itself and call the daemon with its origin.
+ */
+function sendAppAsset(res: ServerResponse, path: string, content: Buffer, cacheControl: string): void {
+  const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? '';
+  res.writeHead(200, {
+    'content-type': CONTENT_TYPES[extension] ?? 'application/octet-stream',
+    'content-security-policy': 'sandbox allow-scripts allow-forms',
+    'access-control-allow-origin': '*',
+    'x-content-type-options': 'nosniff',
+    'cache-control': cacheControl,
+  });
+  res.end(content);
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
