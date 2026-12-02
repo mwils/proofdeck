@@ -1,10 +1,13 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { CreateTaskCommandSchema, type Actor, type TaskState, type TaskStatus } from '@proofdeck/shared';
+import { CreateTaskCommandSchema, type Identity, type TaskState, type TaskStatus } from '@proofdeck/shared';
 import { api } from './api';
 import { AuditView } from './audit/AuditView';
+import { ChangeView } from './ChangeView';
 import { STATUS_LABEL, ago } from './format';
+import { Ledger } from './Ledger';
 import { stream as client } from './stream';
 import { TaskView } from './TaskView';
+import { WaitingView } from './waiting/WaitingView';
 
 /** The selected task lives in the URL hash, so a review can be linked to and survives a reload. */
 function useSelectedTask(): [string | null, (taskId: string | null) => void] {
@@ -40,7 +43,10 @@ export function App() {
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
   const onEvents = route === '#/events';
-  const [me, setMe] = useState<Actor>();
+  const onWaiting = route === '#/waiting';
+  const changeRoute = /^#\/change\/(.+)$/.exec(route)?.[1];
+  const change = changeRoute ? state.changes[decodeURIComponent(changeRoute)] : undefined;
+  const [me, setMe] = useState<Identity>();
   useEffect(() => {
     api.identity().then(setMe, () => undefined);
   }, []);
@@ -48,7 +54,8 @@ export function App() {
   const tasks = Object.values(state.tasks).sort(
     (a, b) => ORDER[a.status] - ORDER[b.status] || b.createdAt.localeCompare(a.createdAt),
   );
-  const selected = selectedId ? state.tasks[selectedId] : undefined;
+  // A Change that came from a task is shown on that task's page, which has the task's actions.
+  const selected = change?.origin.kind === 'task' ? state.tasks[change.origin.ref] : selectedId ? state.tasks[selectedId] : undefined;
 
   return (
     <div className="layout">
@@ -61,6 +68,9 @@ export function App() {
             {connection}
           </small>
         </header>
+        <a href="#/waiting" className="nav-top" aria-current={onWaiting ? 'page' : undefined}>
+          Waiting on me
+        </a>
         <button type="button" className="new-task" onClick={() => select(null)}>
           New task
         </button>
@@ -69,14 +79,27 @@ export function App() {
           <a href="#/events" aria-current={onEvents ? 'page' : undefined}>
             Events
           </a>
-          {me && <ActorField me={me} onChange={setMe} />}
+          {me && <ActorField me={me.actor} onChange={setMe} />}
         </footer>
       </aside>
       <main className="main">
-        {onEvents ? (
+        {onWaiting ? (
+          me ? (
+            <>
+              <WaitingView state={state} me={{ actorId: me.actor.id, githubLogin: me.githubLogin }} />
+              <Ledger state={state} />
+            </>
+          ) : (
+            <p className="muted">Loading…</p>
+          )
+        ) : change && change.origin.kind !== 'task' ? (
+          <ChangeView key={change.id} change={change} pullRequest={state.pullRequests[change.id]} />
+        ) : changeRoute && !selected ? (
+          <p className="muted">{connection === 'live' ? 'That change does not exist.' : 'Loading…'}</p>
+        ) : onEvents ? (
           <AuditView tasks={state.tasks} lastSeq={state.lastSeq} load={api.events} />
         ) : selected ? (
-          <TaskView key={selected.id} task={selected} changes={state.changes} me={me} />
+          <TaskView key={selected.id} task={selected} changes={state.changes} me={me?.actor} />
         ) : selectedId && connection !== 'live' ? (
           <p className="muted">Loading…</p>
         ) : (
@@ -109,7 +132,7 @@ function TaskList({ tasks, selectedId }: { tasks: TaskState[]; selectedId: strin
 }
 
 /** The name shown for the local person. Their id is fixed; only the name can be edited here. */
-function ActorField({ me, onChange }: { me: Actor; onChange: (actor: Actor) => void }) {
+function ActorField({ me, onChange }: { me: Identity['actor']; onChange: (identity: Identity) => void }) {
   const [name, setName] = useState(me.displayName);
   const save = () => {
     if (name.trim() === '' || name === me.displayName) return setName(me.displayName);

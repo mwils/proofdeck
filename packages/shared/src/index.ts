@@ -7,3 +7,4 @@ export * from './audit';
 export * from './policy';
 export * from './areas';
 export * from './comprehension';
+export * from './waiting';

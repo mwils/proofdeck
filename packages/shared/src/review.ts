@@ -91,8 +91,26 @@ export function verdictFor(before: CheckResult | null, after: CheckResult | null
   return moreFailures ? 'regressed' : 'still_failing';
 }
 
-/** Derive the evidence for one task from its events (in seq order). */
-export function buildEvidence(events: readonly Event[]): Evidence {
+/**
+ * Derive the evidence for one subject from its events (in seq order).
+ * For a task that is the checks Proofdeck ran and the commands the agent
+ * ran. For a pull request it is what the forge's own checks reported.
+ */
+export function buildEvidence(events: readonly Event[], origin: 'task' | 'pull_request' = 'task'): Evidence {
+  if (origin === 'pull_request') {
+    const latest = events.findLast((event) => event.type === 'CheckStatusChanged');
+    const notes: EvidenceNote[] =
+      latest?.type === 'CheckStatusChanged'
+        ? [
+            {
+              level: latest.status === 'passing' ? 'info' : 'warn',
+              text: `Checks on the forge are ${latest.status} at ${latest.headSha.slice(0, 8)}: ${latest.failed} of ${latest.total} failed. Proofdeck did not run them.`,
+            },
+          ]
+        : [{ level: 'warn', text: 'No check results have been observed for this pull request.' }];
+    return { checks: [], setup: [], commands: [], notes };
+  }
+
   const before = new Map<string, CheckResult>();
   const after = new Map<string, CheckResult>();
   const order: string[] = [];

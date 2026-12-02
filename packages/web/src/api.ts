@@ -2,12 +2,12 @@ import type { z } from 'zod';
 import {
   AUDIT_PATH,
   ActionResultSchema,
-  ActorSchema,
   AuditPageSchema,
   CreateTaskResultSchema,
   ErrorResultSchema,
   FileDiffSchema,
   IDENTITY_PATH,
+  IdentitySchema,
   ReviewSchema,
   TASKS_PATH,
   auditQueryString,
@@ -54,8 +54,8 @@ export const api = {
     call(ActionResultSchema, changePath(changeId, 'exposure'), command, true),
 
   events: (query: z.input<typeof AuditQuerySchema>) => call(AuditPageSchema, `${AUDIT_PATH}?${auditQueryString(query)}`),
-  identity: () => call(ActorSchema, IDENTITY_PATH),
-  rename: (displayName: string) => call(ActorSchema, IDENTITY_PATH, { displayName }),
+  identity: () => call(IdentitySchema, IDENTITY_PATH),
+  rename: (displayName: string) => call(IdentitySchema, IDENTITY_PATH, { displayName }),
 };
 
 export type Api = typeof api;

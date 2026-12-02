@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EventSchema, ExposureKindSchema } from './events';
+import { ActorSchema, EventSchema, ExposureKindSchema } from './events';
 
 /*
  * HTTP surface of the daemon.
@@ -17,8 +17,8 @@ import { EventSchema, ExposureKindSchema } from './events';
  *   GET  /changes/:id/diff?path=...                       -> FileDiff
  *   POST /changes/:id/exposure        RecordExposureCommand -> ActionResult
  *
- *   GET  /identity                                        -> Actor
- *   POST /identity                    SetIdentityCommand  -> Actor
+ *   GET  /identity                                        -> Identity
+ *   POST /identity                    SetIdentityCommand  -> Identity
  *   GET  /audit?taskId=&actor=&type=&beforeSeq=&limit=    -> AuditPage
  *
  * Errors are { error: string } with a 4xx/5xx status.
@@ -88,6 +88,13 @@ export const RecordExposureCommandSchema = z.object({
   durationMs: z.number().nonnegative(),
 });
 export type RecordExposureCommand = z.infer<typeof RecordExposureCommandSchema>;
+
+/** The local person, plus the forge login config maps them to (null when not configured). */
+export const IdentitySchema = z.object({
+  actor: ActorSchema,
+  githubLogin: z.string().nullable(),
+});
+export type Identity = z.infer<typeof IdentitySchema>;
 
 /** Change the name shown for the local user. The id stays the same. */
 export const SetIdentityCommandSchema = z.object({

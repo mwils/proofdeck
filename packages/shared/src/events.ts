@@ -58,6 +58,8 @@ export const ChangeFileSchema = z.object({
   deletions: z.number().int().nonnegative(),
   /** Git blob id of the file at the head; null when the change deletes it. */
   blob: z.string().nullable(),
+  /** Risk score 0-100 from the explicit scoring in risk.ts. Absent on events older than it. */
+  risk: z.number().int().min(0).max(100).optional(),
 });
 export type ChangeFile = z.infer<typeof ChangeFileSchema>;
 
@@ -366,6 +368,75 @@ export const ChangeApprovedSchema = z.object({
   depth: ApprovalDepthSchema,
 });
 
+/*
+ * Pull request events: facts observed on a forge by a read-only connector.
+ * A pull request is one origin of a Change, so these carry the changeId of
+ * the Change it maps to. People are forge logins here, not Proofdeck actors;
+ * config maps one to the other.
+ */
+
+/** A pull request was seen for the first time. `repo` is "owner/name". */
+export const PullRequestObservedSchema = z.object({
+  type: z.literal('PullRequestObserved'),
+  ...changeBase,
+  repo: z.string().min(1),
+  number: z.number().int().positive(),
+  title: z.string(),
+  url: z.string().min(1),
+  /** Login of the author. */
+  author: z.string().min(1),
+  baseRef: z.string().min(1),
+  baseSha: z.string().min(1),
+  headSha: z.string().min(1),
+  draft: z.boolean().default(false),
+});
+
+export const PullRequestHeadChangedSchema = z.object({
+  type: z.literal('PullRequestHeadChanged'),
+  ...changeBase,
+  baseSha: z.string().min(1),
+  headSha: z.string().min(1),
+});
+
+/** A review was requested from `reviewer` (a login). */
+export const ReviewRequestedSchema = z.object({
+  type: z.literal('ReviewRequested'),
+  ...changeBase,
+  reviewer: z.string().min(1),
+});
+
+export const ReviewStateSchema = z.enum(['approved', 'changes_requested', 'commented', 'dismissed']);
+export type ReviewState = z.infer<typeof ReviewStateSchema>;
+
+/** `reviewer` (a login) submitted a review on the forge, against `headSha`. */
+export const ReviewSubmittedSchema = z.object({
+  type: z.literal('ReviewSubmitted'),
+  ...changeBase,
+  reviewId: z.string().min(1),
+  reviewer: z.string().min(1),
+  state: ReviewStateSchema,
+  headSha: z.string().min(1),
+});
+
+/** The combined result of the forge's checks on `headSha` changed. */
+export const CheckStatusChangedSchema = z.object({
+  type: z.literal('CheckStatusChanged'),
+  ...changeBase,
+  headSha: z.string().min(1),
+  status: z.enum(['pending', 'passing', 'failing']),
+  total: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+});
+
+export const PullRequestMergedSchema = z.object({
+  type: z.literal('PullRequestMerged'),
+  ...changeBase,
+  mergeSha: z.string().nullable(),
+});
+
+/** Closed without merging. */
+export const PullRequestClosedSchema = z.object({ type: z.literal('PullRequestClosed'), ...changeBase });
+
 /** An event as a writer submits it: the log has not yet assigned seq or ts. */
 export const EventInputSchema = z.discriminatedUnion('type', [
   TaskCreatedSchema,
@@ -395,6 +466,13 @@ export const EventInputSchema = z.discriminatedUnion('type', [
   DecisionMadeSchema,
   ReviewExposureSchema,
   ChangeApprovedSchema,
+  PullRequestObservedSchema,
+  PullRequestHeadChangedSchema,
+  ReviewRequestedSchema,
+  ReviewSubmittedSchema,
+  CheckStatusChangedSchema,
+  PullRequestMergedSchema,
+  PullRequestClosedSchema,
 ]);
 export type EventInput = z.infer<typeof EventInputSchema>;
 
@@ -411,6 +489,24 @@ export type EventType = Event['type'];
 export type EventOf<T extends EventType> = Extract<Event, { type: T }>;
 export type TaskEvent = Extract<Event, { taskId: string }>;
 export type ChangeEvent = Extract<Event, { changeId: string }>;
+
+const PULL_REQUEST_EVENT_TYPES = [
+  'PullRequestObserved',
+  'PullRequestHeadChanged',
+  'ReviewRequested',
+  'ReviewSubmitted',
+  'CheckStatusChanged',
+  'PullRequestMerged',
+  'PullRequestClosed',
+] as const;
+export type PullRequestEvent = Extract<Event, { type: (typeof PULL_REQUEST_EVENT_TYPES)[number] }>;
+export const isPullRequestEvent = (event: Event): event is PullRequestEvent =>
+  (PULL_REQUEST_EVENT_TYPES as readonly string[]).includes(event.type);
+
+/** The id of the Change a pull request maps to. Deterministic, so a connector needs no memory to know it. */
+export const pullRequestChangeId = (repo: string, number: number): string => `pr:${repo}#${number}`;
+/** The origin ref of that Change. */
+export const pullRequestRef = (repo: string, number: number): string => `${repo}#${number}`;
 
 /** The task or change an event is about. The log indexes events by this. */
 export const subjectOf = (event: EventInput): string => ('taskId' in event ? event.taskId : event.changeId);

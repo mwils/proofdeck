@@ -138,6 +138,25 @@ const cases: { [T in EventType]: [EventOf<T>, string][] } = {
       'Approved at abcdef12 having opened 1 of 2 files',
     ],
   ],
+  PullRequestObserved: [
+    [
+      { ...change, type: 'PullRequestObserved', repo: 'acme/shop', number: 12, title: 'Fix tax', url: 'https://x/12', author: 'ana', baseRef: 'main', baseSha: 'b', headSha: 'h', draft: false },
+      'Saw pull request acme/shop#12 by ana: "Fix tax"',
+    ],
+  ],
+  PullRequestHeadChanged: [[{ ...change, type: 'PullRequestHeadChanged', baseSha: 'b', headSha: 'abcdef1234' }, 'Pull request moved to abcdef12']],
+  ReviewRequested: [[{ ...change, type: 'ReviewRequested', reviewer: 'matt' }, 'Review requested from matt']],
+  ReviewSubmitted: [
+    [
+      { ...change, type: 'ReviewSubmitted', reviewId: '1', reviewer: 'matt', state: 'changes_requested', headSha: 'abcdef1234' },
+      'matt reviewed on the forge: changes requested at abcdef12',
+    ],
+  ],
+  CheckStatusChanged: [
+    [{ ...change, type: 'CheckStatusChanged', headSha: 'abcdef1234', status: 'failing', total: 7, failed: 2 }, 'Checks failing at abcdef12 (2 of 7 failed)'],
+  ],
+  PullRequestMerged: [[{ ...change, type: 'PullRequestMerged', mergeSha: 'm' }, 'Pull request merged']],
+  PullRequestClosed: [[{ ...change, type: 'PullRequestClosed' }, 'Pull request closed without merging']],
 };
 
 const table = Object.values(cases).flat() as [Event, string][];

@@ -39,6 +39,22 @@ the codebase current as agents change it.
 - Event schemas only change additively: a log written by an older build must
   always parse.
 
+## Connectors
+
+- A Connector is a read-only source of events from outside (`poll()` returns
+  new events). GitHub is the first. Nothing outside
+  `packages/daemon/src/connectors/github` talks to GitHub or imports a
+  GitHub client.
+- Strictly read-only: proofdeck posts no comments, reviews or merges. For a
+  pull request the approve action is a link to the pull request.
+- The token comes from the environment or `gh auth token`, lives in memory
+  only, and must never reach the event log, the database, or a log line.
+- No webhooks. The daemon listens on loopback only.
+- A pull request maps to a Change with origin `pull_request`. Its commits are
+  fetched into a daemon-managed bare mirror so the same diff, area and risk
+  code runs on it as on a task. The review surface has one code path for
+  every origin.
+
 ## Commands
 
 - `pnpm check` runs typecheck, lint, and test across the workspace.
@@ -52,3 +68,10 @@ the codebase current as agents change it.
   (system area name to path globs).
 - `.proofdeck/policy.json`: rules mapping shell commands, file paths and
   network hosts to allow, ask or deny. Read from the task's base commit.
+
+## Daemon files (in $PROOFDECK_HOME, default ~/.proofdeck)
+
+- `events.db`: the event log. `identity.json`: the local person's stable id.
+- `config.json`: watched GitHub repos, poll interval, and the mapping from
+  actor id to GitHub login (see `packages/daemon/src/daemonConfig.ts`).
+- `worktrees/`: one per task. `mirrors/`: one bare repository per watched repo.

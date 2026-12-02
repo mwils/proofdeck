@@ -162,5 +162,19 @@ export function describeEvent(event: Event): string {
       const viewed = event.depth.files.filter((file) => file.state === 'viewed').length;
       return `Approved at ${event.headSha.slice(0, 8)} having opened ${viewed} of ${event.depth.files.length} files`;
     }
+    case 'PullRequestObserved':
+      return `Saw pull request ${event.repo}#${event.number} by ${event.author}: ${quoted(event.title)}`;
+    case 'PullRequestHeadChanged':
+      return `Pull request moved to ${event.headSha.slice(0, 8)}`;
+    case 'ReviewRequested':
+      return `Review requested from ${event.reviewer}`;
+    case 'ReviewSubmitted':
+      return `${event.reviewer} reviewed on the forge: ${event.state.replace('_', ' ')} at ${event.headSha.slice(0, 8)}`;
+    case 'CheckStatusChanged':
+      return `Checks ${event.status} at ${event.headSha.slice(0, 8)} (${event.failed} of ${event.total} failed)`;
+    case 'PullRequestMerged':
+      return 'Pull request merged';
+    case 'PullRequestClosed':
+      return 'Pull request closed without merging';
   }
 }

@@ -342,10 +342,10 @@ describe('lines merged that no human viewed', () => {
     await tasks.approve(taskId, ALICE);
 
     expect(changeDebtByArea(changeOf(taskId))).toEqual({
-      unmapped: { mergedLines: 2, unviewedLines: 2 },
-      auth: { mergedLines: 3, unviewedLines: 0 },
-      billing: { mergedLines: 1, unviewedLines: 1 },
-      web: { mergedLines: 2, unviewedLines: 2 },
+      unmapped: { mergedLines: 2, unviewedLines: 2, viewedElsewhereOrNotAtAllLines: 0 },
+      auth: { mergedLines: 3, unviewedLines: 0, viewedElsewhereOrNotAtAllLines: 0 },
+      billing: { mergedLines: 1, unviewedLines: 1, viewedElsewhereOrNotAtAllLines: 0 },
+      web: { mergedLines: 2, unviewedLines: 2, viewedElsewhereOrNotAtAllLines: 0 },
     });
     expect(debtByArea(tasks.state)).toEqual(changeDebtByArea(changeOf(taskId)));
   });

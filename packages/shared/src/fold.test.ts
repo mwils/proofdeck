@@ -136,7 +136,7 @@ describe('fold', () => {
       taskId: 'ghost',
       status: 'running',
     });
-    expect(state).toEqual({ tasks: {}, changes: {}, lastSeq: 1 });
+    expect(state).toEqual({ tasks: {}, changes: {}, pullRequests: {}, lastSeq: 1 });
   });
 
   it('does not let a second TaskCreated overwrite a task', () => {

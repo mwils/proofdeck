@@ -147,7 +147,7 @@ describe('ReviewView', () => {
 
   it('says plainly when there is no report', () => {
     render(<ReviewView change={change()} review={{ ...review, report: null }} />);
-    expect(screen.getByRole('alert').textContent).toMatch(/no summary, assumptions or uncertainties/);
+    expect(screen.getByRole('alert').textContent).toMatch(/did not provide the required summary/);
   });
 
   it('lists decisions with their areas, and the reasoning on demand', () => {

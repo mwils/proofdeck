@@ -7,12 +7,12 @@ export interface GitResult {
 }
 
 /** Run git and report the exit code rather than throwing. */
-export function gitTry(cwd: string, args: string[]): Promise<GitResult> {
+export function gitTry(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
       'git',
       args,
-      { cwd, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      { cwd, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env } },
       (error, stdout, stderr) => {
         const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
         resolve({ code, stdout, stderr: stderr || (error && code === 1 ? error.message : '') });
@@ -22,8 +22,8 @@ export function gitTry(cwd: string, args: string[]): Promise<GitResult> {
 }
 
 /** Run git, returning trimmed stdout, and throw with git's own message on failure. */
-export async function git(cwd: string, args: string[]): Promise<string> {
-  const result = await gitTry(cwd, args);
+export async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+  const result = await gitTry(cwd, args, env);
   if (result.code !== 0) {
     throw new Error(`git ${args[0]} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
   }

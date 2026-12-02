@@ -1,8 +1,11 @@
 import {
   UNMAPPED_AREA,
+  areaFor,
   buildEvidence,
   decisionGaps,
   scoreFiles,
+  type AreaMap,
+  type ChangeFile,
   type FileChange,
   type FileDiff,
   type Review,
@@ -27,6 +30,25 @@ export async function blobsAt(repoPath: string, commit: string): Promise<Map<str
     if (oid) blobs.set(entry.slice(tab + 1), oid);
   }
   return blobs;
+}
+
+/**
+ * Every file a range of commits changes, with its area, size, content
+ * version and risk score. This is what a Change's events carry, and it is
+ * computed the same way whatever produced the commits.
+ */
+export async function describeChange(repo: string, baseSha: string, headSha: string, areas: AreaMap): Promise<ChangeFile[]> {
+  const [files, blobs] = await Promise.all([changedFiles(repo, baseSha, headSha), blobsAt(repo, headSha)]);
+  const risk = new Map(scoreFiles(files, [...blobs.keys()]).map((file) => [file.path, file.score]));
+  return files.map((file) => ({
+    path: file.path,
+    area: areaFor(file.path, areas),
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    blob: blobs.get(file.path) ?? null,
+    risk: risk.get(file.path) ?? 0,
+  }));
 }
 
 export async function changedFiles(repoPath: string, base: string, head: string): Promise<FileChange[]> {
@@ -94,7 +116,8 @@ export async function buildReview(state: State, store: EventStore, changeId: str
     changeId,
     headSha: change.headSha,
     report: task?.report ?? null,
-    evidence: buildEvidence(task ? store.read(task.id) : []),
+    // A task's evidence is what ran during it; a pull request's is what its forge's checks reported.
+    evidence: task ? buildEvidence(store.read(task.id)) : buildEvidence(store.read(changeId), change.origin.kind),
     files,
     decisionGaps: decisionGaps(change.files, change.decisions),
     filesError,

@@ -1,9 +1,12 @@
+import { isPullRequestEvent } from './events';
 import type {
   Actor,
   AgentAction,
   ApprovalDepth,
   ChangeEvent,
   ChangeFile,
+  PullRequestEvent,
+  ReviewState,
   ChangeOrigin,
   Event,
   ExposureKind,
@@ -111,14 +114,39 @@ export interface ChangeState {
   approvals: ApprovalRecord[];
 }
 
+/** A pull request as last observed on its forge. Keyed by the id of the Change it maps to. */
+export interface PullRequestState {
+  changeId: string;
+  /** "owner/name". */
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  /** Login of the author. */
+  author: string;
+  baseRef: string;
+  baseSha: string;
+  headSha: string;
+  draft: boolean;
+  status: 'open' | 'merged' | 'closed';
+  /** Logins with an outstanding review request. Submitting a review clears that reviewer's request. */
+  reviewRequested: string[];
+  reviews: { reviewId: string; reviewer: string; state: ReviewState; headSha: string }[];
+  /** The forge's combined check result, for the head it was reported on. */
+  checks: { headSha: string; status: 'pending' | 'passing' | 'failing'; total: number; failed: number } | null;
+  observedAt: string;
+  updatedAt: string;
+}
+
 export interface State {
   tasks: Record<string, TaskState>;
   changes: Record<string, ChangeState>;
+  pullRequests: Record<string, PullRequestState>;
   /** seq of the last event folded in; 0 when empty. */
   lastSeq: number;
 }
 
-export const initialState: State = { tasks: {}, changes: {}, lastSeq: 0 };
+export const initialState: State = { tasks: {}, changes: {}, pullRequests: {}, lastSeq: 0 };
 
 /** A comparable name for a file's content at some head. A deleted file has a version too. */
 export const versionOf = (file: ChangeFile): string => file.blob ?? 'deleted';
@@ -235,8 +263,52 @@ function opened(event: Extract<Event, { type: 'ChangeOpened' }>): ChangeState {
   };
 }
 
+function observed(event: Extract<Event, { type: 'PullRequestObserved' }>): PullRequestState {
+  return {
+    changeId: event.changeId,
+    repo: event.repo,
+    number: event.number,
+    title: event.title,
+    url: event.url,
+    author: event.author,
+    baseRef: event.baseRef,
+    baseSha: event.baseSha,
+    headSha: event.headSha,
+    draft: event.draft,
+    status: 'open',
+    reviewRequested: [],
+    reviews: [],
+    checks: null,
+    observedAt: event.ts,
+    updatedAt: event.ts,
+  };
+}
+
+/** What a pull request event changes on a pull request that has been observed. */
+function changePullRequest(pr: PullRequestState, event: PullRequestEvent): Partial<PullRequestState> {
+  switch (event.type) {
+    case 'PullRequestObserved':
+      return {};
+    case 'PullRequestHeadChanged':
+      return { headSha: event.headSha, baseSha: event.baseSha };
+    case 'ReviewRequested':
+      return pr.reviewRequested.includes(event.reviewer) ? {} : { reviewRequested: [...pr.reviewRequested, event.reviewer] };
+    case 'ReviewSubmitted':
+      return {
+        reviewRequested: pr.reviewRequested.filter((login) => login !== event.reviewer),
+        reviews: [...pr.reviews, { reviewId: event.reviewId, reviewer: event.reviewer, state: event.state, headSha: event.headSha }],
+      };
+    case 'CheckStatusChanged':
+      return { checks: { headSha: event.headSha, status: event.status, total: event.total, failed: event.failed } };
+    case 'PullRequestMerged':
+      return { status: 'merged' };
+    case 'PullRequestClosed':
+      return { status: 'closed' };
+  }
+}
+
 /** What a change event changes on a Change that already exists. */
-function changeChange(change: ChangeState, event: ChangeEvent): Partial<ChangeState> {
+function changeChange(change: ChangeState, event: Exclude<ChangeEvent, PullRequestEvent>): Partial<ChangeState> {
   switch (event.type) {
     case 'ChangeOpened':
       return {};
@@ -295,7 +367,7 @@ function changeChange(change: ChangeState, event: ChangeEvent): Partial<ChangeSt
 export function applyEvent(state: State, event: Event): State {
   if (event.seq <= state.lastSeq) return state;
   const stamp = { updatedAt: event.ts, lastSeq: event.seq };
-  let { tasks, changes } = state;
+  let { tasks, changes, pullRequests } = state;
 
   if ('taskId' in event) {
     const existing = tasks[event.taskId];
@@ -306,6 +378,14 @@ export function applyEvent(state: State, event: Event): State {
         ? created(event)
         : undefined;
     if (task) tasks = { ...tasks, [task.id]: task };
+  } else if (isPullRequestEvent(event)) {
+    const existing = pullRequests[event.changeId];
+    const pr = existing
+      ? { ...existing, ...changePullRequest(existing, event), updatedAt: event.ts }
+      : event.type === 'PullRequestObserved'
+        ? observed(event)
+        : undefined;
+    if (pr) pullRequests = { ...pullRequests, [pr.changeId]: pr };
   } else {
     const existing = changes[event.changeId];
     const change = existing
@@ -322,7 +402,7 @@ export function applyEvent(state: State, event: Event): State {
     }
   }
 
-  return { tasks, changes, lastSeq: event.seq };
+  return { tasks, changes, pullRequests, lastSeq: event.seq };
 }
 
 export function fold(events: Iterable<Event>, from: State = initialState): State {

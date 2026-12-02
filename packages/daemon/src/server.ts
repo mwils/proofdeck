@@ -15,6 +15,7 @@ import {
   SetIdentityCommandSchema,
   TASKS_PATH,
   type Event,
+  type Identity as IdentityResponse,
   type ServerMessage,
 } from '@proofdeck/shared';
 import { queryAudit } from './audit';
@@ -28,6 +29,8 @@ export interface ServerOptions {
   tasks: TaskManager;
   /** Who commands are attributed to. Defaults to an identity that is not saved anywhere. */
   identity?: Identity;
+  /** The GitHub login config maps the local person to, if any. */
+  githubLogin?: () => string | null;
   /** 0 picks a free port. */
   port?: number;
   host?: string;
@@ -60,10 +63,10 @@ function isLocal(req: IncomingMessage): boolean {
 }
 
 export async function startServer(options: ServerOptions): Promise<DaemonServer> {
-  const { store, tasks, port = 0, host = '127.0.0.1', identity = new Identity(null) } = options;
+  const { store, tasks, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
 
   const http = createServer((req, res) => {
-    handleHttp({ store, tasks, identity }, req, res).catch((error: unknown) => {
+    handleHttp({ store, tasks, identity, githubLogin }, req, res).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
       } else if (error instanceof TaskError) {
@@ -132,7 +135,7 @@ const TASK_ROUTE = /^\/tasks\/([^/]+)\/([a-z-]+)$/;
 const CHANGE_ROUTE = /^\/changes\/([^/]+)\/([a-z-]+)$/;
 
 async function handleHttp(
-  { store, tasks, identity }: Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity'>>,
+  { store, tasks, identity, githubLogin }: Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>>,
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
@@ -153,10 +156,12 @@ async function handleHttp(
     const command = await readCommand(req, CreateTaskCommandSchema);
     return sendJson(res, 201, await tasks.createTask(command, actor));
   }
-  if (method === 'GET' && pathname === IDENTITY_PATH) return sendJson(res, 200, actor);
+  const me = (): IdentityResponse => ({ actor: identity.current, githubLogin: githubLogin() });
+  if (method === 'GET' && pathname === IDENTITY_PATH) return sendJson(res, 200, me());
   if (method === 'POST' && pathname === IDENTITY_PATH) {
     const command = await readCommand(req, SetIdentityCommandSchema);
-    return sendJson(res, 200, identity.rename(command.displayName));
+    identity.rename(command.displayName);
+    return sendJson(res, 200, me());
   }
   if (method === 'GET' && pathname === AUDIT_PATH) {
     const query = AuditQuerySchema.safeParse(Object.fromEntries(url.searchParams));

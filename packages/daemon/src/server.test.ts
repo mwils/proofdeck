@@ -5,6 +5,8 @@ import {
   AUDIT_PATH,
   AuditPageSchema,
   CreateTaskResultSchema,
+  IDENTITY_PATH,
+  IdentitySchema,
   EVENTS_PATH,
   FileDiffSchema,
   ReviewSchema,
@@ -198,6 +200,44 @@ describe('steering and audit over HTTP', () => {
     ]);
     expect(tasks.task(taskId).status).toBe('needs_review');
     expect((await post(taskPath(taskId, 'interrupt'))).status).toBe(409);
+  });
+});
+
+describe('identity and exposure over HTTP', () => {
+  it('reports the local person with a stable id, and renames without changing it', async () => {
+    const before = IdentitySchema.parse(await (await fetch(url(IDENTITY_PATH))).json());
+    expect(before).toEqual({ actor: identity.current, githubLogin: null });
+    expect(before.actor.id).toMatch(/^user:/);
+
+    const renamed = IdentitySchema.parse(await (await post(IDENTITY_PATH, { displayName: 'Matt W' })).json());
+    expect(renamed.actor).toEqual({ id: before.actor.id, displayName: 'Matt W' });
+    expect((await post(IDENTITY_PATH, { displayName: ' ' })).status).toBe(400);
+
+    // Later commands carry the new name and the same id.
+    const { taskId } = await createTask();
+    expect(store.read(taskId)[0]!.actor).toEqual({ id: before.actor.id, displayName: 'Matt W' });
+  });
+
+  it('records an exposure against a change, attributed to the local person', async () => {
+    const { taskId } = await createTask();
+    await tasks.idle();
+    const changeId = changeOf(taskId);
+    const headSha = tasks.state.changes[changeId]!.headSha;
+
+    const sent = await post(changePath(changeId, 'exposure'), { kind: 'file_diff', target: 'src/cart.ts', headSha, durationMs: 4200 });
+    expect(sent.status).toBe(200);
+    expect(store.read(changeId).at(-1)).toMatchObject({
+      type: 'ReviewExposure',
+      changeId,
+      kind: 'file_diff',
+      target: 'src/cart.ts',
+      headSha,
+      durationMs: 4200,
+      actor: identity.current,
+    });
+
+    expect((await post(changePath(changeId, 'exposure'), { kind: 'glance', target: 'x', headSha, durationMs: 1 })).status).toBe(400);
+    expect((await post(changePath('nope', 'exposure'), { kind: 'summary', target: 'summary', headSha, durationMs: 1 })).status).toBe(404);
   });
 });
 

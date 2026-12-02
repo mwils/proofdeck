@@ -33,7 +33,7 @@ interface Props {
 export function ReviewView({ change, review, exposure }: Props) {
   return (
     <>
-      <ReportSection report={review.report} headSha={review.headSha} exposure={exposure} />
+      <ReportSection report={review.report} headSha={review.headSha} exposure={exposure} fromTask={change.origin.kind === 'task'} />
       <DecisionsSection decisions={change.decisions} gaps={review.decisionGaps} headSha={review.headSha} exposure={exposure} />
       <EvidenceSection evidence={review.evidence} />
       <FilesSection changeId={change.id} headSha={review.headSha} files={review.files} error={review.filesError} exposure={exposure} />
@@ -43,12 +43,13 @@ export function ReviewView({ change, review, exposure }: Props) {
 
 // ── 1. What the author says ───────────────────────────────────────────────
 
-function ReportSection({ report, headSha, exposure }: { report: Report | null; headSha: string; exposure?: ExposureTracker }) {
+function ReportSection(props: { report: Report | null; headSha: string; exposure?: ExposureTracker; fromTask: boolean }) {
+  const { report, headSha, exposure, fromTask } = props;
   // The summary is on screen for as long as the review is.
   useExposure(exposure, 'summary', 'summary', headSha, report !== null);
   return (
     <section aria-labelledby="report-heading">
-      <h2 id="report-heading">What the agent says it did</h2>
+      <h2 id="report-heading">{fromTask ? 'What the agent says it did' : 'What the author says'}</h2>
       {report ? (
         <>
           <p className="summary">{report.summary}</p>
@@ -59,8 +60,9 @@ function ReportSection({ report, headSha, exposure }: { report: Report | null; h
         </>
       ) : (
         <p className="note warn" role="alert">
-          There is no summary, assumptions or uncertainties for this change. For a task, that means the agent did not
-          provide them even when asked a second time. Nothing below is explained by its author.
+          {fromTask
+            ? 'The agent did not provide the required summary, assumptions and uncertainties, even when asked a second time. Nothing below is explained by its author.'
+            : 'This pull request was written outside Proofdeck, so it carries no structured summary, assumptions or uncertainties. Read its description on the forge.'}
         </p>
       )}
     </section>

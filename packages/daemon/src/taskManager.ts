@@ -36,7 +36,7 @@ import type { EventStore } from './eventStore';
 import { checkedOutAt, git, gitTry, identityArgs } from './git';
 import { loadRepoConfig, loadRepoConfigAt, REPO_CONFIG_PATH } from './repoConfig';
 import { decisionsReminder, parseReport, REPORT_INSTRUCTIONS, REPORT_REMINDER } from './report';
-import { blobsAt, changedFiles } from './review';
+import { describeChange } from './review';
 import { parseTestCounts, runShell } from './shell';
 
 /** A command that cannot be carried out; `status` is the HTTP status to answer with. */
@@ -360,18 +360,7 @@ export class TaskManager {
   /** Every file the task branch changes against its base, with its area and content version. */
   private async changesOf(task: TaskState, headCommit: string, areas: AreaMap): Promise<ChangeFile[]> {
     if (!task.repoPath || !task.baseCommit) return [];
-    const [files, blobs] = await Promise.all([
-      changedFiles(task.repoPath, task.baseCommit, headCommit),
-      blobsAt(task.repoPath, headCommit),
-    ]);
-    return files.map((file) => ({
-      path: file.path,
-      area: areaFor(file.path, areas),
-      status: file.status,
-      additions: file.additions,
-      deletions: file.deletions,
-      blob: blobs.get(file.path) ?? null,
-    }));
+    return describeChange(task.repoPath, task.baseCommit, headCommit, areas);
   }
 
   // ── Policy ──────────────────────────────────────────────────────────────

@@ -880,3 +880,54 @@ button.link {
 .opened {
   font-size: 0.85rem;
 }
+
+/* Pull requests */
+
+a.button {
+  display: inline-block;
+  padding: 0.45rem 0.9rem;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+a.button.primary {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+  a.button.primary {
+    color: #10131a;
+  }
+}
+
+.status.pr-open {
+  color: var(--accent);
+}
+
+.status.pr-merged {
+  color: var(--good);
+}
+
+.status.pr-closed {
+  color: var(--muted);
+}
+
+.sidebar .nav-top {
+  display: block;
+  padding: 0.4rem 1rem 0.6rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar .nav-top[aria-current='page'] {
+  text-decoration: none;
+  color: inherit;
+}
+
+.ledger {
+  margin-top: 2rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}

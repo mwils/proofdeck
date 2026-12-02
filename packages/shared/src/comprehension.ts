@@ -65,15 +65,29 @@ export function approvalDepth(
 export interface AreaDebt {
   /** Lines (added plus deleted) merged in this area. */
   mergedLines: number;
-  /** Of those, lines in files whose merged version no person has opened. */
+  /**
+   * Of those, lines in files nobody opened in Proofdeck, on a Change that
+   * was approved in Proofdeck or not approved at all: nobody viewed them.
+   */
   unviewedLines: number;
+  /**
+   * Of those, lines in files nobody opened in Proofdeck, on a Change that
+   * was approved somewhere Proofdeck cannot see. They may have been read
+   * there; Proofdeck does not know. Kept apart from unviewedLines.
+   */
+  viewedElsewhereOrNotAtAllLines: number;
 }
 
-const add = (into: Record<string, AreaDebt>, area: string, merged: number, unviewed: number) => {
-  const entry = (into[area] ??= { mergedLines: 0, unviewedLines: 0 });
-  entry.mergedLines += merged;
-  entry.unviewedLines += unviewed;
+const add = (into: Record<string, AreaDebt>, area: string, debt: AreaDebt) => {
+  const entry = (into[area] ??= { mergedLines: 0, unviewedLines: 0, viewedElsewhereOrNotAtAllLines: 0 });
+  entry.mergedLines += debt.mergedLines;
+  entry.unviewedLines += debt.unviewedLines;
+  entry.viewedElsewhereOrNotAtAllLines += debt.viewedElsewhereOrNotAtAllLines;
 };
+
+/** Whether someone approved this Change outside Proofdeck, where its files may have been read. */
+const approvedElsewhere = (change: ChangeState): boolean =>
+  change.approvals.some((approval) => approval.depth.files.some((file) => file.state === 'viewed_elsewhere_or_not_at_all'));
 
 /**
  * Per area, the lines one merged Change put on its target branch and how
@@ -83,9 +97,15 @@ const add = (into: Record<string, AreaDebt>, area: string, merged: number, unvie
 export function changeDebtByArea(change: ChangeState): Record<string, AreaDebt> {
   const debt: Record<string, AreaDebt> = {};
   if (change.status !== 'merged') return debt;
+  const elsewhere = approvedElsewhere(change);
   for (const file of change.files) {
     const lines = file.additions + file.deletions;
-    add(debt, file.area, lines, isFileViewed(change, file, isHuman) ? 0 : lines);
+    const unseen = isFileViewed(change, file, isHuman) ? 0 : lines;
+    add(debt, file.area, {
+      mergedLines: lines,
+      unviewedLines: elsewhere ? 0 : unseen,
+      viewedElsewhereOrNotAtAllLines: elsewhere ? unseen : 0,
+    });
   }
   return debt;
 }
@@ -94,9 +114,7 @@ export function changeDebtByArea(change: ChangeState): Record<string, AreaDebt> 
 export function debtByArea(state: State): Record<string, AreaDebt> {
   const total: Record<string, AreaDebt> = {};
   for (const change of Object.values(state.changes)) {
-    for (const [area, debt] of Object.entries(changeDebtByArea(change))) {
-      add(total, area, debt.mergedLines, debt.unviewedLines);
-    }
+    for (const [area, debt] of Object.entries(changeDebtByArea(change))) add(total, area, debt);
   }
   return total;
 }

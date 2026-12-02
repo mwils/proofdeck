@@ -271,16 +271,16 @@ describe('lines merged that no human viewed, per area', () => {
     ]).changes.c1!;
 
     expect(changeDebtByArea(change)).toEqual({
-      auth: { mergedLines: 42, unviewedLines: 12 }, // session.ts was never opened
-      billing: { mergedLines: 20, unviewedLines: 0 }, // opened by a person, whoever approved
-      unmapped: { mergedLines: 5, unviewedLines: 5 },
+      auth: { mergedLines: 42, unviewedLines: 12, viewedElsewhereOrNotAtAllLines: 0 }, // session.ts was never opened
+      billing: { mergedLines: 20, unviewedLines: 0, viewedElsewhereOrNotAtAllLines: 0 }, // opened by a person, whoever approved
+      unmapped: { mergedLines: 5, unviewedLines: 5, viewedElsewhereOrNotAtAllLines: 0 },
     });
   });
 
   it('counts deletions as lines too', () => {
     const gone: ChangeFile = { path: 'src/old.ts', area: 'web', status: 'deleted', additions: 0, deletions: 80, blob: null };
     expect(changeDebtByArea(fold([opened('c1', [gone]), merged('c1')]).changes.c1!)).toEqual({
-      web: { mergedLines: 80, unviewedLines: 80 },
+      web: { mergedLines: 80, unviewedLines: 80, viewedElsewhereOrNotAtAllLines: 0 },
     });
   });
 
@@ -291,19 +291,19 @@ describe('lines merged that no human viewed, per area', () => {
       moved('c1', 'sha2', [file('src/auth/login.ts', 'auth', 50, 'v2')]),
       merged('c1'),
     ]).changes.c1!;
-    expect(changeDebtByArea(change)).toEqual({ auth: { mergedLines: 50, unviewedLines: 50 } });
+    expect(changeDebtByArea(change)).toEqual({ auth: { mergedLines: 50, unviewedLines: 50, viewedElsewhereOrNotAtAllLines: 0 } });
   });
 
   it('only counts people: an agent "viewing" pays nothing down', () => {
     const change = fold([opened('c1', [file('src/auth/login.ts', 'auth', 30)]), view('c1', 'src/auth/login.ts', 'sha1', agent), merged('c1')]).changes.c1!;
-    expect(changeDebtByArea(change).auth).toEqual({ mergedLines: 30, unviewedLines: 30 });
+    expect(changeDebtByArea(change).auth).toEqual({ mergedLines: 30, unviewedLines: 30, viewedElsewhereOrNotAtAllLines: 0 });
   });
 
   it('lets the debt be paid down by viewing after the merge', () => {
     const before = [opened('c1', files), merged('c1')];
-    expect(changeDebtByArea(fold(before).changes.c1!).auth).toEqual({ mergedLines: 42, unviewedLines: 42 });
+    expect(changeDebtByArea(fold(before).changes.c1!).auth).toEqual({ mergedLines: 42, unviewedLines: 42, viewedElsewhereOrNotAtAllLines: 0 });
     const after = fold([...before, view('c1', 'src/auth/login.ts'), view('c1', 'src/auth/session.ts')]).changes.c1!;
-    expect(changeDebtByArea(after).auth).toEqual({ mergedLines: 42, unviewedLines: 0 });
+    expect(changeDebtByArea(after).auth).toEqual({ mergedLines: 42, unviewedLines: 0, viewedElsewhereOrNotAtAllLines: 0 });
   });
 
   it('runs over every merged Change regardless of origin, and over nothing unmerged', () => {
@@ -323,10 +323,10 @@ describe('lines merged that no human viewed, per area', () => {
     expect(changeDebtByArea(state.changes.closed!)).toEqual({});
     expect(changeDebtByArea(state.changes.open!)).toEqual({});
     expect(debtByArea(state)).toEqual({
-      auth: { mergedLines: 50, unviewedLines: 20 },
-      billing: { mergedLines: 20, unviewedLines: 20 },
-      unmapped: { mergedLines: 5, unviewedLines: 5 },
-      ci: { mergedLines: 3, unviewedLines: 3 },
+      auth: { mergedLines: 50, unviewedLines: 20, viewedElsewhereOrNotAtAllLines: 0 },
+      billing: { mergedLines: 20, unviewedLines: 20, viewedElsewhereOrNotAtAllLines: 0 },
+      unmapped: { mergedLines: 5, unviewedLines: 5, viewedElsewhereOrNotAtAllLines: 0 },
+      ci: { mergedLines: 3, unviewedLines: 3, viewedElsewhereOrNotAtAllLines: 0 },
     });
   });
 });
@@ -350,5 +350,89 @@ describe('decisionGaps', () => {
 
   it('asks nothing of ordinary code and docs', () => {
     expect(decisionGaps([file('src/cart.ts', 'web', 30), file('README.md', 'unmapped', 2)], [])).toEqual([]);
+  });
+});
+
+describe('pull requests', () => {
+  const id = 'pr:acme/shop#12';
+  const pr = (body: Record<string, unknown>) => ev({ changeId: id, ...body });
+  const observed = pr({ type: 'PullRequestObserved', repo: 'acme/shop', number: 12, title: 'Fix tax', url: 'https://github.com/acme/shop/pull/12', author: 'ana', baseRef: 'main', baseSha: 'b1', headSha: 'h1' });
+
+  it('fold into what was last observed on the forge', () => {
+    const state = fold([
+      observed,
+      pr({ type: 'ReviewRequested', reviewer: 'matt' }),
+      pr({ type: 'ReviewRequested', reviewer: 'matt' }),
+      pr({ type: 'ReviewRequested', reviewer: 'lee' }),
+      pr({ type: 'CheckStatusChanged', headSha: 'h1', status: 'failing', total: 7, failed: 2 }),
+      pr({ type: 'PullRequestHeadChanged', baseSha: 'b1', headSha: 'h2' }),
+      pr({ type: 'ReviewSubmitted', reviewId: 'r1', reviewer: 'matt', state: 'approved', headSha: 'h2' }),
+    ]);
+    expect(state.pullRequests[id]).toMatchObject({
+      changeId: id,
+      repo: 'acme/shop',
+      number: 12,
+      title: 'Fix tax',
+      author: 'ana',
+      baseRef: 'main',
+      headSha: 'h2',
+      draft: false,
+      status: 'open',
+      reviewRequested: ['lee'], // matt's request was answered by his review
+      reviews: [{ reviewId: 'r1', reviewer: 'matt', state: 'approved', headSha: 'h2' }],
+      checks: { headSha: 'h1', status: 'failing', total: 7, failed: 2 },
+    });
+    // Observing a pull request does not by itself create the Change: that needs its commits.
+    expect(state.changes).toEqual({});
+  });
+
+  it('track merged and closed, and ignore events for a pull request never observed', () => {
+    expect(fold([observed, pr({ type: 'PullRequestMerged', mergeSha: 'm' })]).pullRequests[id]!.status).toBe('merged');
+    expect(fold([observed, pr({ type: 'PullRequestClosed' })]).pullRequests[id]!.status).toBe('closed');
+    expect(fold([pr({ type: 'ReviewRequested', reviewer: 'matt' })]).pullRequests).toEqual({});
+  });
+});
+
+describe('the ledger keeps "viewed elsewhere or not at all" apart from "unviewed"', () => {
+  const files = [file('src/auth/login.ts', 'auth', 30), file('src/auth/session.ts', 'auth', 12), file('src/cart.ts', 'web', 10)];
+  const prOrigin: ChangeOrigin = { kind: 'pull_request', ref: 'acme/shop#12' };
+
+  it('a change approved on the forge: unopened files may have been read there', () => {
+    const before = fold([opened('pr', files, prOrigin), view('pr', 'src/auth/login.ts')]).changes.pr!;
+    const state = fold([
+      opened('pr', files, prOrigin),
+      view('pr', 'src/auth/login.ts'),
+      ev({ type: 'ChangeApproved', changeId: 'pr', headSha: 'sha1', depth: approvalDepth(before, alice.id, 'elsewhere'), actor: alice }),
+      merged('pr'),
+    ]);
+    expect(debtByArea(state)).toEqual({
+      auth: { mergedLines: 42, unviewedLines: 0, viewedElsewhereOrNotAtAllLines: 12 },
+      web: { mergedLines: 10, unviewedLines: 0, viewedElsewhereOrNotAtAllLines: 10 },
+    });
+  });
+
+  it('a change approved in Proofdeck, or never approved: unopened files are unviewed', () => {
+    const before = fold([opened('c1', files)]).changes.c1!;
+    const inProofdeck = fold([
+      opened('c1', files),
+      ev({ type: 'ChangeApproved', changeId: 'c1', headSha: 'sha1', depth: approvalDepth(before, alice.id), actor: alice }),
+      merged('c1'),
+    ]);
+    expect(debtByArea(inProofdeck).auth).toEqual({ mergedLines: 42, unviewedLines: 42, viewedElsewhereOrNotAtAllLines: 0 });
+
+    const neverApproved = fold([opened('pr', files, prOrigin), merged('pr')]);
+    expect(debtByArea(neverApproved).auth).toEqual({ mergedLines: 42, unviewedLines: 42, viewedElsewhereOrNotAtAllLines: 0 });
+  });
+
+  it('the two are summed separately across changes', () => {
+    const prBefore = fold([opened('pr', [file('src/auth/a.ts', 'auth', 5)], prOrigin)]).changes.pr!;
+    const state = fold([
+      opened('pr', [file('src/auth/a.ts', 'auth', 5)], prOrigin),
+      ev({ type: 'ChangeApproved', changeId: 'pr', headSha: 'sha1', depth: approvalDepth(prBefore, alice.id, 'elsewhere'), actor: alice }),
+      merged('pr'),
+      opened('c1', [file('src/auth/b.ts', 'auth', 7)]),
+      merged('c1'),
+    ]);
+    expect(debtByArea(state)).toEqual({ auth: { mergedLines: 12, unviewedLines: 7, viewedElsewhereOrNotAtAllLines: 5 } });
   });
 });
