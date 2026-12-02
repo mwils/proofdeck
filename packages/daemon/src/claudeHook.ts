@@ -133,6 +133,14 @@ export function toAgentAction(toolName: string, toolInput: unknown): AgentAction
   }
 }
 
+/**
+ * Tools from MCP servers (mail, documents, ...) act outside the worktree and
+ * no policy rule can name them. Without auto mode the CLI refuses them for
+ * want of anyone to prompt; in auto mode its classifier could let them run,
+ * so the hook refuses them itself to keep that unchanged.
+ */
+const isUncoveredTool = (toolName: string) => toolName.startsWith('mcp__');
+
 /** The hook output for a decision, in the shape the CLI expects on stdout. */
 export function hookDecision(verdict: Authorization): Json {
   return {
@@ -149,6 +157,8 @@ export interface HookServer {
   env: Record<string, string>;
   /** tool_use_ids the hook has asked about, so the runner can tell if a call bypassed it. */
   seen: Set<string>;
+  /** Calls left to the CLI's own safety check (`deferToRunner`), by tool_use_id. */
+  deferred: Map<string, AgentAction>;
   close(): Promise<void>;
 }
 
@@ -158,10 +168,13 @@ const MAX_BODY = 64 * 1024 * 1024; // a Write carries the whole file
 export async function startHookServer(
   authorize: (action: AgentAction) => Promise<Authorization>,
   timeoutSeconds = HOOK_TIMEOUT_SECONDS,
+  /** The CLI runs in auto mode: `deferToRunner` is honoured, and tools no policy covers are refused. */
+  auto = false,
 ): Promise<HookServer> {
   const secret = randomBytes(32).toString('hex');
   const expected = Buffer.from(`Bearer ${secret}`);
   const seen = new Set<string>();
+  const deferred = new Map<string, AgentAction>();
 
   const authorized = (req: IncomingMessage) => {
     const given = Buffer.from(req.headers.authorization ?? '');
@@ -190,12 +203,22 @@ export async function startHookServer(
     if (!isObject(payload)) return { status: 400 };
     if (typeof payload.tool_use_id === 'string') seen.add(payload.tool_use_id);
     const action = toAgentAction(str(payload.tool_name), payload.tool_input);
-    if (!action) return { status: 204 };
+    if (!action) {
+      if (auto && isUncoveredTool(str(payload.tool_name))) {
+        return { status: 200, reply: hookDecision({ allow: false, reason: 'Tools from MCP servers are not available in a task.' }) };
+      }
+      return { status: 204 };
+    }
     let verdict: Authorization;
     try {
       verdict = await authorize(action);
     } catch (error) {
       verdict = { allow: false, reason: `Could not get a decision: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    if (!verdict.allow && verdict.deferToRunner && auto) {
+      // No decision from the hook: the call goes on to the CLI's classifier.
+      if (typeof payload.tool_use_id === 'string') deferred.set(payload.tool_use_id, action);
+      return { status: 204 };
     }
     return { status: 200, reply: hookDecision(verdict) };
   };
@@ -230,6 +253,7 @@ export async function startHookServer(
       [HOOK_ENV.deadline]: String(Math.max(timeoutSeconds - HOOK_GRACE_SECONDS, 1) * 1000),
     },
     seen,
+    deferred,
     close: () =>
       new Promise<void>((resolve) => {
         // Dropping waiting hooks makes each of them refuse its call.

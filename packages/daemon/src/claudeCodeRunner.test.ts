@@ -60,6 +60,20 @@ describe('ClaudeStreamParser', () => {
     ]);
   });
 
+  it('reports the calls the classifier turned down, out of those that were deferred to it', () => {
+    const deferred = new Map<string, AgentAction>([['toolu_1', { kind: 'shell', command: 'make deploy' }]]);
+    const parser = new ClaudeStreamParser(Date.now, undefined, deferred);
+    const result = (denials: unknown) =>
+      line({ type: 'result', subtype: 'success', is_error: false, result: 'done', permission_denials: denials });
+    const denial = (id: string) => ({ tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'whatever' } });
+    expect(parser.parse(result([denial('toolu_1'), denial('toolu_2'), 'junk']))).toEqual([
+      { type: 'action_refused', action: { kind: 'shell', command: 'make deploy' } },
+      { type: 'result', text: 'done', isError: false },
+    ]);
+    expect(parser.parse(result(undefined))).toEqual([{ type: 'result', text: 'done', isError: false }]);
+    expect(new ClaudeStreamParser().parse(result([denial('toolu_1')]))).toEqual([{ type: 'result', text: 'done', isError: false }]);
+  });
+
   it('does not report an edit that was refused, and treats an unlabelled failure as exit 1', () => {
     const parser = new ClaudeStreamParser(() => 0);
     parser.parse(assistant(toolUse('t1', 'Write', { file_path: '/wt/x', content: '' }), toolUse('t2', 'Bash', { command: 'rm -rf /' })));
@@ -91,6 +105,8 @@ import { createInterface } from 'node:readline';
 const out = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const args = process.argv.slice(2);
 const resume = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null;
+const mode = args.includes('--permission-mode') ? args[args.indexOf('--permission-mode') + 1] : 'default';
+const denials = [];
 const settings = args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1]) : {};
 
 // Like the CLI: run each PreToolUse hook command through a shell with the
@@ -113,7 +129,13 @@ const permission = async (name, input, id) => {
       if (code === 2) return 'PreToolUse:' + name + ' hook error: ' + stderr;
       const decision = code === 0 && stdout.trim() ? JSON.parse(stdout).hookSpecificOutput : undefined;
       if (decision?.permissionDecision === 'deny') return 'PreToolUse:' + name + ' hook error: ' + decision.permissionDecisionReason;
+      if (decision?.permissionDecision === 'allow') return null;
     }
+  }
+  // Nothing decided: in auto mode the classifier does. This one dislikes "risky".
+  if (mode === 'auto' && JSON.stringify(input).includes('risky')) {
+    denials.push({ tool_name: name, tool_use_id: id, tool_input: input });
+    return 'Permission for this action was denied by the auto mode classifier';
   }
   return null;
 };
@@ -139,7 +161,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   // "tool <Name> <json input>" uses a tool; "sneak ..." uses one without asking the hook.
   const call = /^(tool|sneak) (\\w+) (.*)$/.exec(text);
   if (call) await useTool(call[2], JSON.parse(call[3]), call[1] === 'tool');
-  out({ type: 'result', is_error: false, result: 'done: ' + text });
+  out({ type: 'result', is_error: false, result: 'done: ' + text, permission_denials: denials });
 }
 `;
 
@@ -295,6 +317,35 @@ describe('ClaudeCodeRunner', () => {
         { kind: 'file', path: '/wt/a.ts', access: 'read' },
         { kind: 'network', url: 'https://example.com/x' },
       ]);
+    });
+
+    it('with mayDefer, runs the CLI in auto mode and leaves deferred calls to its classifier', async () => {
+      const { asked, authorize } = recorder((action) =>
+        action.kind === 'shell' ? { allow: false, deferToRunner: true } : { allow: false, reason: 'no' },
+      );
+      const live = runner();
+      const fine = await collect(live.start(dir, tool('Bash', { command: 'make build' }), { authorize, mayDefer: true }));
+      expect(texts(fine)[0]).toMatch(/--permission-mode auto --permission-prompts none --settings \{/);
+      expect(fine).toContainEqual(expect.objectContaining({ type: 'command', command: 'make build', exitCode: 0, output: 'ran: make build' }));
+      expect(fine.some((e) => e.type === 'action_refused' || e.type === 'error')).toBe(false);
+
+      const risky = await collect(live.start(dir, tool('Bash', { command: 'risky thing' }), { authorize, mayDefer: true }));
+      expect(risky).toContainEqual({ type: 'action_refused', action: { kind: 'shell', command: 'risky thing' } });
+      expect(risky.find((e) => e.type === 'command')).toMatchObject({ exitCode: 1, output: expect.stringMatching(/classifier/) as string });
+      expect(risky.at(-1)).toMatchObject({ type: 'result' });
+
+      // What authorize refuses stays refused; the classifier is not consulted.
+      const refused = await collect(live.start(dir, tool('WebFetch', { url: 'https://x.test' }), { authorize, mayDefer: true }));
+      expect(refused.some((e) => e.type === 'action_refused')).toBe(false);
+      expect(asked.map((a) => a.kind)).toEqual(['shell', 'shell', 'network']);
+    });
+
+    it('without mayDefer, stays out of auto mode and refuses a deferred call', async () => {
+      const events = await collect(
+        runner().start(dir, tool('Bash', { command: 'make build' }), { authorize: () => Promise.resolve({ allow: false, deferToRunner: true }) }),
+      );
+      expect(texts(events)[0]).toMatch(/--permission-mode manual /);
+      expect(events.find((e) => e.type === 'command')).toMatchObject({ exitCode: 1 });
     });
 
     it('stops the turn if a gated tool ran without the hook being asked', async () => {

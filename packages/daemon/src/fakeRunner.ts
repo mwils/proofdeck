@@ -46,7 +46,19 @@ export class FakeRunner implements AgentRunner {
   private running = false;
   private stop: (() => void) | undefined;
 
-  constructor(private readonly script: FakeScript) {}
+  /** Set when the scripted agent has a safety check of its own (see `judge`). */
+  readonly judgesActions: boolean;
+
+  /**
+   * @param judge Stands in for the agent's own safety check: called for every
+   *   action that authorize defers to the runner, and true lets it run.
+   */
+  constructor(
+    private readonly script: FakeScript,
+    private readonly judge?: (action: AgentAction) => boolean,
+  ) {
+    this.judgesActions = judge !== undefined;
+  }
 
   async *start(worktreePath: string, prompt: string, options: StartOptions = {}): AsyncIterable<AgentEvent> {
     const { resumeSessionId } = options;
@@ -75,8 +87,12 @@ export class FakeRunner implements AgentRunner {
               ? await Promise.race([options.authorize(step.action), interruption])
               : { allow: true };
             if (!verdict) return; // interrupted while waiting for a decision
-            if (verdict.allow) queue.unshift(...(step.then ?? []));
-            else yield { type: 'message', text: `Refused: ${verdict.reason ?? 'no reason given'}` };
+            const deferred = !verdict.allow && verdict.deferToRunner === true && options.mayDefer === true && this.judge;
+            if (verdict.allow || (deferred && deferred(step.action))) queue.unshift(...(step.then ?? []));
+            else if (deferred) {
+              yield { type: 'action_refused', action: step.action };
+              yield { type: 'message', text: 'Refused by my own safety check' };
+            } else yield { type: 'message', text: `Refused: ${verdict.reason ?? 'no reason given'}` };
             break;
           }
           case 'message':

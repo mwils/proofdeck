@@ -2,6 +2,7 @@ import { isPullRequestEvent } from './events';
 import type {
   Actor,
   AgentAction,
+  Autonomy,
   ApprovalDepth,
   ChangeEvent,
   ChangeFile,
@@ -28,6 +29,8 @@ export interface TaskState {
   title: string;
   prompt: string;
   repoPath: string | null;
+  /** `auto`: actions no policy rule lists are left to the agent's own safety check instead of a person. */
+  autonomy: Autonomy;
   status: TaskStatus;
   statusReason: string | null;
   createdAt: string;
@@ -159,6 +162,7 @@ function created(event: Extract<Event, { type: 'TaskCreated' }>): TaskState {
     title: event.title,
     prompt: event.prompt ?? event.title,
     repoPath: event.repoPath ?? null,
+    autonomy: event.autonomy ?? 'ask',
     status: 'queued',
     statusReason: null,
     createdAt: event.ts,

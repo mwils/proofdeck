@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import type { AgentAction } from '@proofdeck/shared';
 import type { AgentEvent, AgentRunner, StartOptions } from './agentRunner';
 import { hookSettings, startHookServer, toAgentAction, type HookServer } from './claudeHook';
 import { tail } from './shell';
@@ -18,6 +19,13 @@ import { tail } from './shell';
  * request goes through a PreToolUse hook that waits for authorize (see
  * claudeHook.ts), and the CLI's own permissions are set so that anything the
  * hook did not approve is refused rather than run.
+ *
+ * With StartOptions.mayDefer the CLI runs in its auto mode instead. The hook
+ * still approves and refuses what authorize decides, but where authorize
+ * answers `deferToRunner` the hook stays silent and the CLI's classifier
+ * judges the call: it runs if the classifier passes it and is refused if not
+ * (there is still nobody to prompt). Refusals are read from the turn's result
+ * and reported as `action_refused`.
  */
 
 export interface ClaudeCodeRunnerOptions {
@@ -68,6 +76,8 @@ export class ClaudeStreamParser {
     private readonly now: () => number = Date.now,
     /** Told about every completed tool call, whatever its kind. */
     private readonly onToolResult?: (call: ToolCall) => void,
+    /** Calls that were left to the CLI's classifier, by tool_use_id. */
+    private readonly deferred?: ReadonlyMap<string, AgentAction>,
   ) {}
 
   parse(line: string): AgentEvent[] {
@@ -89,10 +99,21 @@ export class ClaudeStreamParser {
       case 'user':
         return this.user(message);
       case 'result':
-        return [{ type: 'result', text: text(message.result), isError: message.is_error === true }];
+        return [...this.refusals(message), { type: 'result', text: text(message.result), isError: message.is_error === true }];
       default:
         return [];
     }
+  }
+
+  /** The result lists every call the CLI's permission flow turned down; ours are the ones we deferred to it. */
+  private refusals(message: Json): AgentEvent[] {
+    const denials = Array.isArray(message.permission_denials) ? message.permission_denials.filter(isObject) : [];
+    const events: AgentEvent[] = [];
+    for (const denial of denials) {
+      const action = typeof denial.tool_use_id === 'string' ? this.deferred?.get(denial.tool_use_id) : undefined;
+      if (action) events.push({ type: 'action_refused', action });
+    }
+    return events;
   }
 
   private blocks(message: Json): Json[] {
@@ -159,6 +180,7 @@ const userLine = (content: string) =>
   JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 
 export class ClaudeCodeRunner implements AgentRunner {
+  readonly judgesActions = true;
   private child: ChildProcessWithoutNullStreams | undefined;
   private sessionId: string | undefined;
 
@@ -168,7 +190,8 @@ export class ClaudeCodeRunner implements AgentRunner {
     if (this.child) throw new Error('a turn is already running');
     const resume = this.sessionId ?? options.resumeSessionId;
     const { allowedTools = [] } = this.options;
-    const gate = options.authorize ? await startHookServer(options.authorize) : undefined;
+    const auto = options.mayDefer === true;
+    const gate = options.authorize ? await startHookServer(options.authorize, undefined, auto) : undefined;
     if (this.child) {
       await gate?.close(); // another turn started while the server was coming up
       throw new Error('a turn is already running');
@@ -177,7 +200,9 @@ export class ClaudeCodeRunner implements AgentRunner {
       ? // The hook's "allow" is the only approval: with nobody to answer a
         // prompt, anything it did not approve (say, if the hook failed or
         // never ran) is refused instead of falling back to looser defaults.
-        ['--permission-mode', 'manual', '--permission-prompts', 'none', '--settings', hookSettings()]
+        // In auto mode the CLI's classifier also approves, but only the calls
+        // the hook passed on to it.
+        ['--permission-mode', auto ? 'auto' : 'manual', '--permission-prompts', 'none', '--settings', hookSettings()]
       : [
           '--permission-mode', this.options.permissionMode ?? 'acceptEdits',
           ...(allowedTools.length > 0 ? ['--allowedTools', ...allowedTools] : []),
@@ -215,7 +240,7 @@ export class ClaudeCodeRunner implements AgentRunner {
     });
 
     let bypassed: string | undefined;
-    const parser = new ClaudeStreamParser(Date.now, gate ? (call) => (bypassed ??= ungated(gate, call)) : undefined);
+    const parser = new ClaudeStreamParser(Date.now, gate ? (call) => (bypassed ??= ungated(gate, call)) : undefined, gate?.deferred);
     let finished = false;
     try {
       child.stdin.write(userLine(prompt));

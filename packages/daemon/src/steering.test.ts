@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AGENT_ACTOR, DAEMON_ACTOR, type Event, type Policy } from '@proofdeck/shared';
+import { AGENT_ACTOR, DAEMON_ACTOR, type AgentAction, type Event, type Policy } from '@proofdeck/shared';
 import { EventStore } from './eventStore';
 import { FakeRunner, type FakeScript } from './fakeRunner';
 import { buildReview } from './review';
@@ -26,13 +26,15 @@ let store: EventStore;
 let tasks: TaskManager;
 let runners: FakeRunner[];
 let script: FakeScript;
+/** When set, the scripted agent has a safety check of its own. */
+let judge: ((action: AgentAction) => boolean) | undefined;
 
 function manager(): TaskManager {
   return new TaskManager({
     store,
     worktreeRoot: repo.worktreeRoot,
     createRunner: () => {
-      const runner = new FakeRunner(script);
+      const runner = new FakeRunner(script, judge);
       runners.push(runner);
       return runner;
     },
@@ -43,6 +45,7 @@ beforeEach(() => {
   repo = makeRepo({ 'README.md': '# demo\n', '.proofdeck/policy.json': JSON.stringify(POLICY) });
   store = new EventStore(':memory:');
   runners = [];
+  judge = undefined;
   script = [{ type: 'result', text: report() }];
   tasks = manager();
 });
@@ -226,6 +229,89 @@ describe('approval', () => {
     expect(ofType(orphaned, 'ApprovalDecided')).toMatchObject([{ decision: 'deny', actor: DAEMON_ACTOR }]);
     await restarted.shutdown();
     await tasks.discard(orphaned, USER);
+  });
+});
+
+describe('auto mode', () => {
+  const attempt = (command: string): FakeScript => [
+    { type: 'attempt', action: { kind: 'shell', command }, then: [{ type: 'command', command }] },
+    { type: 'result', text: report() },
+  ];
+  const createAuto = async () => (await tasks.createTask({ repoPath: repo.path, prompt: 'Ship it', autonomy: 'auto' }, USER)).taskId;
+
+  it('is recorded on the task when a person starts it that way', async () => {
+    const auto = await createAuto();
+    const plain = await create();
+    await tasks.idle();
+    expect(ofType(auto, 'TaskCreated')[0]).toMatchObject({ autonomy: 'auto', actor: USER });
+    expect(tasks.task(auto).autonomy).toBe('auto');
+    expect(ofType(plain, 'TaskCreated')[0]).not.toHaveProperty('autonomy');
+    expect(tasks.task(plain).autonomy).toBe('ask');
+  });
+
+  it('leaves an unlisted action to the agent, without pausing or asking anyone', async () => {
+    const judged: AgentAction[] = [];
+    judge = (action) => judged.push(action) > 0;
+    script = attempt('make build');
+    const taskId = await createAuto();
+    await tasks.idle();
+
+    expect(judged).toEqual([{ kind: 'shell', command: 'make build' }]);
+    expect(ofType(taskId, 'CommandRan').map((event) => event.command)).toEqual(['make build']);
+    expect(ofType(taskId, 'ApprovalRequested')).toEqual([]);
+    expect(statuses(taskId)).not.toContain('awaiting_approval');
+  });
+
+  it('records it when the agent turns the action down itself, and the run continues', async () => {
+    judge = () => false;
+    script = attempt('make deploy');
+    const taskId = await createAuto();
+    await tasks.idle();
+
+    expect(ofType(taskId, 'ActionDenied')).toMatchObject([
+      { action: { kind: 'shell', command: 'make deploy' }, rule: null, by: 'agent', actor: AGENT_ACTOR },
+    ]);
+    expect(ofType(taskId, 'CommandRan')).toEqual([]);
+    expect(ofType(taskId, 'ApprovalRequested')).toEqual([]);
+    expect(tasks.task(taskId).status).toBe('needs_review');
+  });
+
+  it('still asks a person where a rule says ask, and still denies', async () => {
+    judge = () => true;
+    script = [{ type: 'attempt', action: { kind: 'shell', command: 'sudo make install' } }, ...publish];
+    const taskId = await createAuto();
+    await paused(taskId);
+    expect(ofType(taskId, 'ActionDenied')).toMatchObject([{ rule: 'sudo *' }]);
+    expect(tasks.task(taskId).pendingApprovals).toMatchObject([{ action: { kind: 'shell', command: 'npm publish' } }]);
+    await tasks.discard(taskId, USER);
+  });
+
+  it('asks a person instead when the agent has no safety check of its own', async () => {
+    script = attempt('make build');
+    const taskId = await createAuto();
+    await paused(taskId);
+    expect(tasks.task(taskId).pendingApprovals).toMatchObject([{ action: { kind: 'shell', command: 'make build' }, rule: null }]);
+    await tasks.discard(taskId, USER);
+  });
+
+  it('does not apply to a task started without it', async () => {
+    judge = () => true;
+    script = attempt('make build');
+    const taskId = await create();
+    await paused(taskId);
+    await tasks.discard(taskId, USER);
+  });
+
+  it('honours an auto rule in the repo policy for any task', async () => {
+    repo.cleanup();
+    const policy: Policy = { default: 'ask', rules: [{ action: 'shell', pattern: 'make *', decision: 'auto' }] };
+    repo = makeRepo({ 'README.md': '# demo\n', '.proofdeck/policy.json': JSON.stringify(policy) });
+    judge = () => true;
+    script = attempt('make build');
+    const taskId = await create();
+    await tasks.idle();
+    expect(ofType(taskId, 'ApprovalRequested')).toEqual([]);
+    expect(ofType(taskId, 'CommandRan').map((event) => event.command)).toEqual(['make build']);
   });
 });
 

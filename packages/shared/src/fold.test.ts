@@ -27,6 +27,7 @@ describe('fold', () => {
       title: 'Fix login',
       prompt: 'Fix the login bug',
       repoPath: '/repo',
+      autonomy: 'ask',
       status: 'needs_review',
       statusReason: null,
       createdAt: ts,
@@ -137,6 +138,15 @@ describe('fold', () => {
       status: 'running',
     });
     expect(state).toEqual({ tasks: {}, changes: {}, pullRequests: {}, lastSeq: 1 });
+  });
+
+  it('reads the autonomy a task was started with, and ask when the event has none', () => {
+    const state = fold([
+      { seq: 1, ts, type: 'TaskCreated', taskId: 'x', title: 'Old' },
+      { seq: 2, ts, type: 'TaskCreated', taskId: 'y', title: 'New', autonomy: 'auto' },
+    ]);
+    expect(state.tasks.x!.autonomy).toBe('ask');
+    expect(state.tasks.y!.autonomy).toBe('auto');
   });
 
   it('does not let a second TaskCreated overwrite a task', () => {

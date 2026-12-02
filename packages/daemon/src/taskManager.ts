@@ -14,6 +14,7 @@ import {
   evaluatePolicy,
   fold,
   parsePolicy,
+  policyUsesAuto,
   type Actor,
   type AgentAction,
   type AgentReport,
@@ -30,6 +31,7 @@ import {
   type State,
   type TaskState,
   type TaskStatus,
+  withAutoDefault,
 } from '@proofdeck/shared';
 import type { AgentRunner, Authorization, CreateRunner } from './agentRunner';
 import type { EventStore } from './eventStore';
@@ -183,6 +185,7 @@ export class TaskManager {
       title,
       prompt: command.prompt,
       repoPath,
+      ...(command.autonomy === 'auto' ? { autonomy: 'auto' as const } : {}),
       actor,
     });
     this.launch(taskId, () => this.firstRun(taskId, repoPath, baseBranch, title, command.prompt));
@@ -392,14 +395,21 @@ export class TaskManager {
         }
       }
     }
+    // The person who started the task chose auto mode: what no rule lists goes to the agent's own check.
+    if (task.autonomy === 'auto') policy = withAutoDefault(policy);
     this.policies.set(task.id, policy);
     return policy;
   }
 
-  /** Apply the policy to one attempted action: allow, refuse, or pause the task and ask a person. */
-  private async authorize(taskId: string, policy: Policy, action: AgentAction): Promise<Authorization> {
+  /**
+   * Apply the policy to one attempted action: allow, refuse, leave it to the
+   * agent's own safety check (`mayDefer`: the runner has one), or pause the
+   * task and ask a person.
+   */
+  private async authorize(taskId: string, policy: Policy, action: AgentAction, mayDefer: boolean): Promise<Authorization> {
     const verdict = evaluatePolicy(policy, action);
     if (verdict.decision === 'allow') return { allow: true };
+    if (verdict.decision === 'auto' && mayDefer) return { allow: false, deferToRunner: true };
 
     const detail = { action, rule: verdict.rule, ...(verdict.reason ? { reason: verdict.reason } : {}) };
     if (verdict.decision === 'deny') {
@@ -649,14 +659,17 @@ export class TaskManager {
       const resumeSessionId = this.task(taskId).sessionId ?? undefined;
       const policy = await this.policyFor(this.task(taskId));
       const areas = await this.areasFor(this.task(taskId));
-      const authorize = (action: AgentAction) =>
-        this.authorize(taskId, policy, action.kind === 'file' ? { ...action, path: toRelative(action.path) } : action);
+      // `auto` needs an agent with a safety check of its own; with any other, those actions are asked about.
+      const mayDefer = runner.judgesActions === true && policyUsesAuto(policy);
+      const localise = (action: AgentAction): AgentAction =>
+        action.kind === 'file' ? { ...action, path: toRelative(action.path) } : action;
+      const authorize = (action: AgentAction) => this.authorize(taskId, policy, localise(action), mayDefer);
       // A discard or interrupt may have arrived while the policy was loading,
       // before there was an agent to stop. Honour it rather than start one.
       if (this.discarding.has(taskId) || this.interrupted.has(taskId)) {
         return { text: null, error: 'The task was stopped before the agent started' };
       }
-      for await (const event of runner.start(worktreePath, prompt, { resumeSessionId, authorize })) {
+      for await (const event of runner.start(worktreePath, prompt, { resumeSessionId, authorize, mayDefer })) {
         switch (event.type) {
           case 'session':
             if (this.task(taskId).sessionId !== event.sessionId) {
@@ -679,6 +692,16 @@ export class TaskManager {
               exitCode: event.exitCode,
               durationMs: event.durationMs,
               outputTail: event.output,
+              actor: AGENT,
+            });
+            break;
+          case 'action_refused':
+            this.append({
+              type: 'ActionDenied',
+              taskId,
+              action: localise(event.action),
+              rule: null,
+              by: 'agent',
               actor: AGENT,
             });
             break;

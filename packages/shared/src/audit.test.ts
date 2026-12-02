@@ -97,6 +97,10 @@ const cases: { [T in EventType]: [EventOf<T>, string][] } = {
       'Policy denied reading /etc/passwd (Outside the worktree)',
     ],
     [{ ...stored, type: 'ActionDenied', action: { kind: 'shell', command: 'rm -rf /' }, rule: 'rm *' }, 'Policy denied running `rm -rf /`'],
+    [
+      { ...stored, type: 'ActionDenied', action: { kind: 'shell', command: 'make deploy' }, rule: null, by: 'agent' },
+      "The agent's own safety check refused running `make deploy`",
+    ],
   ],
   AgentInterrupted: [[{ ...stored, type: 'AgentInterrupted' }, 'Interrupted the agent']],
   UserMessageSent: [[{ ...stored, type: 'UserMessageSent', text: 'Use the v2 API' }, 'Sent the agent a message: "Use the v2 API"']],

