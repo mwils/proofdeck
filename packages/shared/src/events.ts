@@ -159,12 +159,22 @@ const ran = {
   outputTail: z.string().optional(),
 };
 
+/**
+ * What happens to an agent action that no policy rule lists. `ask`: the task
+ * pauses for a person. `auto`: the agent's own safety check decides (see
+ * policy.ts). Rules that say ask or deny hold either way.
+ */
+export const AutonomySchema = z.enum(['ask', 'auto']);
+export type Autonomy = z.infer<typeof AutonomySchema>;
+
 export const TaskCreatedSchema = z.object({
   type: z.literal('TaskCreated'),
   ...base,
   title: z.string().trim().min(1),
   prompt: z.string().optional(),
   repoPath: z.string().optional(),
+  /** Chosen by the person who started the task. Absent (older logs) means `ask`. */
+  autonomy: AutonomySchema.optional(),
 });
 
 export const TaskStatusChangedSchema = z.object({
@@ -284,13 +294,19 @@ export const ApprovalDecidedSchema = z.object({
   note: z.string().optional(),
 });
 
-/** The policy refused an action outright; nobody was asked. */
+/**
+ * An action was refused without anyone being asked: by a `deny` rule or, for
+ * an action the policy leaves to the agent (`auto`), by the agent's own
+ * safety check.
+ */
 export const ActionDeniedSchema = z.object({
   type: z.literal('ActionDenied'),
   ...base,
   action: AgentActionSchema,
   rule: z.string().nullable(),
   reason: z.string().optional(),
+  /** What refused it. Absent (older logs) means the policy. */
+  by: z.enum(['policy', 'agent']).optional(),
 });
 
 /** A person stopped the running agent. */

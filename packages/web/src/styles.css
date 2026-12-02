@@ -686,6 +686,23 @@ button.link {
   margin: 0.8rem 0 0.3rem;
 }
 
+.new-task-form label.check {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 600;
+}
+
+.new-task-form label.check input {
+  width: auto;
+  margin: 0;
+}
+
+.new-task-form .hint {
+  margin: 0.2rem 0 0;
+  font-size: 0.85rem;
+}
+
 .action-form .buttons {
   margin-top: 0.6rem;
 }

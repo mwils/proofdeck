@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_POLICY,
+  policyUsesAuto,
+  withAutoDefault,
   POLICY_PATH,
   evaluatePolicy,
   parsePolicy,
@@ -500,5 +502,61 @@ describe('parsePolicy', () => {
   it('names the offending field', () => {
     const { error } = parsePolicy('{"rules":[{"action":"shell","pattern":"","decision":"allow"}]}');
     expect(error).toContain('rules.0.pattern');
+  });
+});
+
+describe('auto', () => {
+  const policy: Policy = {
+    default: 'auto',
+    rules: [
+      { action: 'shell', pattern: 'pnpm *', decision: 'allow' },
+      { action: 'shell', pattern: 'git push*', decision: 'ask' },
+      { action: 'shell', pattern: 'sudo *', decision: 'deny' },
+    ],
+  };
+  const decide = (command: string) => evaluatePolicy(policy, shell(command)).decision;
+
+  it('sits between allow and ask when a command line has several parts', () => {
+    expect(decide('pnpm test')).toBe('allow');
+    expect(decide('pnpm test && make build')).toBe('auto');
+    expect(decide('make build && git push')).toBe('ask');
+    expect(decide('make build; sudo make install')).toBe('deny');
+  });
+
+  it('stands for a command that cannot be parsed, where allow would not', () => {
+    expect(decide('make "build')).toBe('auto');
+    expect(decide('pnpm "test')).toBe('ask');
+  });
+
+  it('is accepted in a policy file, as a default and in a rule', () => {
+    const { policy: parsed, error } = parsePolicy(
+      JSON.stringify({ default: 'auto', rules: [{ action: 'network', pattern: '*.npmjs.org', decision: 'auto' }] }),
+    );
+    expect(error).toBeNull();
+    expect(parsed.default).toBe('auto');
+    expect(parsed.rules[0]?.decision).toBe('auto');
+  });
+
+  it('withAutoDefault leaves only the unlisted to the agent and keeps every rule', () => {
+    const auto = withAutoDefault(DEFAULT_POLICY);
+    const run = (command: string) => evaluatePolicy(auto, shell(command)).decision;
+    expect(auto.rules).toEqual(DEFAULT_POLICY.rules);
+    expect(run('pnpm install')).toBe('auto');
+    expect(run('git status')).toBe('allow');
+    expect(run('git push origin main')).toBe('ask');
+    expect(run('sudo make install')).toBe('deny');
+    expect(evaluatePolicy(auto, { kind: 'file', path: '.proofdeck/policy.json', access: 'write' }).decision).toBe('ask');
+    expect(evaluatePolicy(auto, { kind: 'network', url: 'https://example.com' }).decision).toBe('auto');
+  });
+
+  it('withAutoDefault does not loosen a policy that denies by default', () => {
+    const strict: Policy = { default: 'deny', rules: [] };
+    expect(withAutoDefault(strict)).toBe(strict);
+  });
+
+  it('policyUsesAuto tells whether a policy can defer to the agent at all', () => {
+    expect(policyUsesAuto(DEFAULT_POLICY)).toBe(false);
+    expect(policyUsesAuto(withAutoDefault(DEFAULT_POLICY))).toBe(true);
+    expect(policyUsesAuto({ default: 'ask', rules: [{ action: 'shell', pattern: 'make *', decision: 'auto' }] })).toBe(true);
   });
 });

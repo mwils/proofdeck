@@ -67,7 +67,11 @@ the codebase current as agents change it.
 - `.proofdeck/config.json`: `setup` and `checks` commands, and `areas`
   (system area name to path globs).
 - `.proofdeck/policy.json`: rules mapping shell commands, file paths and
-  network hosts to allow, ask or deny. Read from the task's base commit.
+  network hosts to allow, auto, ask or deny. Read from the task's base commit.
+  `auto` leaves the action to the agent's own safety check (Claude Code's
+  auto mode) instead of a person; with an agent that has none it means ask.
+  A task started in auto mode (a tick box on the New task form, recorded on
+  its TaskCreated event) treats a policy default of `ask` as `auto`.
 
 ## Daemon files (in $PROOFDECK_HOME, default ~/.proofdeck)
 

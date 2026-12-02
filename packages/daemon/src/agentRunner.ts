@@ -19,12 +19,24 @@ export interface AgentRunner {
   interrupt(): Promise<void>;
   /** Deliver a message to the turn in progress. Rejects if no turn is running. */
   sendMessage(text: string): Promise<void>;
+  /**
+   * True when the agent has a safety check of its own that can judge an
+   * action without a person (e.g. Claude Code's auto mode). Only such a
+   * runner is ever given `StartOptions.mayDefer`.
+   */
+  readonly judgesActions?: boolean;
 }
 
 export interface Authorization {
   allow: boolean;
   /** Shown to the agent when the action is refused. */
   reason?: string;
+  /**
+   * Neither approved nor refused: the agent's own safety check decides, and
+   * nobody is asked. Comes with `allow: false`, so a runner that does not
+   * know about it refuses. Only given in a turn started with `mayDefer`.
+   */
+  deferToRunner?: true;
 }
 
 export interface StartOptions {
@@ -38,6 +50,12 @@ export interface StartOptions {
    * defaults.
    */
   authorize?: (action: AgentAction) => Promise<Authorization>;
+  /**
+   * `authorize` may answer `deferToRunner` in this turn, so the runner must
+   * have its own safety check in force for the actions it is handed. Without
+   * it the runner approves nothing by itself.
+   */
+  mayDefer?: boolean;
 }
 
 export type AgentEvent =
@@ -48,6 +66,8 @@ export type AgentEvent =
   /** `path` may be absolute or relative to the worktree. */
   | { type: 'file_edit'; path: string; kind: 'create' | 'modify' | 'delete' }
   | { type: 'command'; command: string; exitCode: number; durationMs: number; output: string }
+  /** The agent's own safety check refused an action that `authorize` deferred to it. */
+  | { type: 'action_refused'; action: AgentAction }
   /** The turn is over. `text` is the agent's final message. */
   | { type: 'result'; text: string; isError: boolean }
   /** The agent process itself failed. */

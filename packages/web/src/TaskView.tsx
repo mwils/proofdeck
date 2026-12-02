@@ -17,6 +17,11 @@ export function TaskView({ task, changes, me }: { task: TaskState; changes: Reco
         <div className="task-title">
           <h1>{task.title}</h1>
           <span className={`status ${task.status}`}>{STATUS_LABEL[task.status]}</span>
+          {task.autonomy === 'auto' && (
+            <span className="status auto" title="The agent's own safety check decides on actions the policy does not list">
+              Auto mode
+            </span>
+          )}
         </div>
         <p className="meta">
           {task.branch && task.baseBranch && (

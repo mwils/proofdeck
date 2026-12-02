@@ -89,7 +89,7 @@ function actionPhrase(action: AgentAction, form: 'verb' | 'gerund'): string {
 export function describeEvent(event: Event): string {
   switch (event.type) {
     case 'TaskCreated':
-      return `Created task ${quoted(event.title)}`;
+      return `Created task ${quoted(event.title)}${event.autonomy === 'auto' ? ' in auto mode' : ''}`;
     case 'TaskStatusChanged':
       return withReason(`Status changed to ${event.status.replace(/_/g, ' ')}`, event.reason);
     case 'WorktreeCreated':
@@ -139,7 +139,10 @@ export function describeEvent(event: Event): string {
       return event.note ? `${line}: ${quoted(event.note)}` : line;
     }
     case 'ActionDenied':
-      return withReason(`Policy denied ${actionPhrase(event.action, 'gerund')}`, event.reason);
+      return withReason(
+        `${event.by === 'agent' ? "The agent's own safety check refused" : 'Policy denied'} ${actionPhrase(event.action, 'gerund')}`,
+        event.reason,
+      );
     case 'AgentInterrupted':
       return 'Interrupted the agent';
     case 'UserMessageSent':

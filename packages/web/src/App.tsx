@@ -155,12 +155,24 @@ function ActorField({ me, onChange }: { me: Identity['actor']; onChange: (identi
 const REPO_KEY = 'proofdeck.repoPath';
 
 /** Sends a command only. The new task appears when its event arrives on the stream. */
-function NewTask({ onCreated, missing }: { onCreated: (taskId: string) => void; missing: boolean }) {
+/** Whether the last task was started in auto mode, so the choice sticks until it is changed. */
+const AUTO_KEY = 'proofdeck.autoMode';
+
+export function NewTask({
+  onCreated,
+  missing,
+  createTask = api.createTask,
+}: {
+  onCreated: (taskId: string) => void;
+  missing: boolean;
+  createTask?: typeof api.createTask;
+}) {
   const [repoPath, setRepoPath] = useState(() => localStorage.getItem(REPO_KEY) ?? '');
   const [prompt, setPrompt] = useState('');
+  const [auto, setAuto] = useState(() => localStorage.getItem(AUTO_KEY) === 'true');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const command = CreateTaskCommandSchema.safeParse({ repoPath, prompt });
+  const command = CreateTaskCommandSchema.safeParse({ repoPath, prompt, autonomy: auto ? 'auto' : 'ask' });
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -168,8 +180,9 @@ function NewTask({ onCreated, missing }: { onCreated: (taskId: string) => void; 
     setError(undefined);
     setBusy(true);
     try {
-      const { taskId } = await api.createTask(command.data);
+      const { taskId } = await createTask(command.data);
       localStorage.setItem(REPO_KEY, command.data.repoPath);
+      localStorage.setItem(AUTO_KEY, String(auto));
       setPrompt('');
       onCreated(taskId);
     } catch (cause) {
@@ -197,6 +210,15 @@ function NewTask({ onCreated, missing }: { onCreated: (taskId: string) => void; 
       />
       <label htmlFor="prompt">What should the agent do?</label>
       <textarea id="prompt" rows={6} value={prompt} onChange={(event) => setPrompt(event.target.value)} />
+      <label className="check">
+        <input type="checkbox" checked={auto} onChange={(event) => setAuto(event.target.checked)} />
+        Auto mode
+      </label>
+      <p className="muted hint">
+        {auto
+          ? 'You are asked less often. The agent’s own safety check decides on anything the repo’s policy does not list, and refuses what it judges risky. Rules that say ask or deny still apply.'
+          : 'You are asked before anything the repo’s policy does not list.'}
+      </p>
       {error && (
         <p className="note warn" role="alert">
           {error}

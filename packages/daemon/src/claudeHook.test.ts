@@ -132,6 +132,67 @@ describe('the hook script', () => {
     );
   });
 
+  describe('in auto mode', () => {
+    const withAutoServer = async (
+      authorize: (action: AgentAction) => Promise<Authorization>,
+      body: (server: Awaited<ReturnType<typeof startHookServer>>) => Promise<void>,
+    ) => {
+      const server = await startHookServer(authorize, undefined, true);
+      try {
+        await body(server);
+      } finally {
+        await server.close();
+      }
+    };
+
+    it('stays silent for a deferred call, so the classifier decides, and remembers which call it was', async () => {
+      await withAutoServer(
+        () => Promise.resolve({ allow: false, deferToRunner: true }),
+        async (server) => {
+          expect(await runHook(bashCall, server.env)).toEqual({ code: 0, stdout: '', stderr: '' });
+          expect(server.seen.has('toolu_1')).toBe(true);
+          expect([...server.deferred]).toEqual([['toolu_1', { kind: 'shell', command: 'echo hi' }]]);
+        },
+      );
+    });
+
+    it('still approves and refuses what authorize decides', async () => {
+      await withAutoServer(
+        (action) => Promise.resolve({ allow: action.kind === 'shell' }),
+        async (server) => {
+          const allowed = await runHook(bashCall, server.env);
+          expect(JSON.parse(allowed.stdout)).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+          const refused = await runHook({ ...bashCall, tool_name: 'WebFetch', tool_input: { url: 'https://x.test' } }, server.env);
+          expect(JSON.parse(refused.stdout)).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+          expect(server.deferred.size).toBe(0);
+        },
+      );
+    });
+
+    it('refuses MCP tools, which no policy covers, and leaves built-in ungated tools alone', async () => {
+      await withAutoServer(
+        () => Promise.resolve({ allow: true }),
+        async (server) => {
+          const mcp = await runHook({ ...bashCall, tool_name: 'mcp__mail__send', tool_input: { to: 'x' } }, server.env);
+          expect(JSON.parse(mcp.stdout)).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+          const todo = await runHook({ ...bashCall, tool_name: 'TodoWrite', tool_input: { todos: [] } }, server.env);
+          expect(todo).toEqual({ code: 0, stdout: '', stderr: '' });
+        },
+      );
+    });
+  });
+
+  it('refuses a deferred call outside auto mode, where no classifier is in force', async () => {
+    await withServer(
+      () => Promise.resolve({ allow: false, deferToRunner: true }),
+      async (server) => {
+        const { stdout } = await runHook(bashCall, server.env);
+        expect(JSON.parse(stdout)).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+        expect(server.deferred.size).toBe(0);
+      },
+    );
+  });
+
   // Exit 2 is the only failure the CLI treats as "block"; any other exit lets the call through.
   it('blocks when the secret is wrong', async () => {
     await withServer(

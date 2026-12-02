@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ActorSchema, EventSchema, ExposureKindSchema } from './events';
+import { ActorSchema, AutonomySchema, EventSchema, ExposureKindSchema } from './events';
 
 /*
  * HTTP surface of the daemon.
@@ -49,6 +49,8 @@ export const CreateTaskCommandSchema = z.object({
   /** Any path inside a git repository on the daemon's machine. */
   repoPath: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(20_000),
+  /** `auto` runs the task in auto mode: unlisted actions go to the agent's own safety check, not to a person. Default `ask`. */
+  autonomy: AutonomySchema.optional(),
 });
 export type CreateTaskCommand = z.infer<typeof CreateTaskCommandSchema>;
 
