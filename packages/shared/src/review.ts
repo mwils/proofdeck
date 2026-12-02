@@ -54,15 +54,17 @@ export const EvidenceSchema = z.object({
 });
 export type Evidence = z.infer<typeof EvidenceSchema>;
 
+/** Everything the review surface shows for one Change, whatever produced it. */
 export const ReviewSchema = z.object({
-  taskId: z.string(),
-  /** Report from the latest completed run; null if the agent gave none. */
+  changeId: z.string(),
+  headSha: z.string(),
+  /** The author's report; null if there is none (for a task: the agent gave none). */
   report: ReportSchema.nullable(),
-  /** False while the first run is still in progress. */
-  runCompleted: z.boolean(),
   evidence: EvidenceSchema,
-  /** Highest risk first. */
-  files: z.array(ScoredFileSchema),
+  /** Highest risk first. Each file carries the system area it maps to. */
+  files: z.array(ScoredFileSchema.extend({ area: z.string() })),
+  /** Schema, dependency or config changes that no recorded decision explains. */
+  decisionGaps: z.array(z.object({ path: z.string(), kind: z.string() })),
   /** Set when the changed files could not be read from git. */
   filesError: z.string().nullable(),
 });

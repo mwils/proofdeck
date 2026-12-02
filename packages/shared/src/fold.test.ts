@@ -47,6 +47,8 @@ describe('fold', () => {
       filesEdited: 1,
       mergeCommit: null,
       mergeError: null,
+      pendingApprovals: [],
+      changeIds: [],
     });
   });
 
@@ -87,6 +89,26 @@ describe('fold', () => {
     });
   });
 
+  it('tracks approval requests until they are decided', () => {
+    const asked = fold(
+      [
+        { seq: 12, ts, type: 'ApprovalRequested', taskId: 'a', requestId: 'r1', action: { kind: 'shell', command: 'npm publish' }, rule: 'npm publish*' },
+        { seq: 13, ts, type: 'ApprovalRequested', taskId: 'a', requestId: 'r2', action: { kind: 'network', url: 'https://example.com' }, rule: null, reason: 'default' },
+      ],
+      fold(events),
+    );
+    expect(asked.tasks.a!.pendingApprovals).toEqual([
+      { requestId: 'r1', action: { kind: 'shell', command: 'npm publish' }, rule: 'npm publish*', reason: null, requestedAt: ts },
+      { requestId: 'r2', action: { kind: 'network', url: 'https://example.com' }, rule: null, reason: 'default', requestedAt: ts },
+    ]);
+
+    const decided = fold(
+      [{ seq: 14, ts, type: 'ApprovalDecided', taskId: 'a', requestId: 'r1', decision: 'deny', actor: { id: 'user:1', displayName: 'matt' } }],
+      asked,
+    );
+    expect(decided.tasks.a!.pendingApprovals.map((p) => p.requestId)).toEqual(['r2']);
+  });
+
   it('records why a status changed', () => {
     const state = fold(
       [{ seq: 12, ts, type: 'TaskStatusChanged', taskId: 'a', status: 'failed', reason: 'agent crashed' }],
@@ -114,7 +136,7 @@ describe('fold', () => {
       taskId: 'ghost',
       status: 'running',
     });
-    expect(state).toEqual({ tasks: {}, lastSeq: 1 });
+    expect(state).toEqual({ tasks: {}, changes: {}, lastSeq: 1 });
   });
 
   it('does not let a second TaskCreated overwrite a task', () => {

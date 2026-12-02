@@ -1,0 +1,61 @@
+import type { z } from 'zod';
+import {
+  AUDIT_PATH,
+  ActionResultSchema,
+  ActorSchema,
+  AuditPageSchema,
+  CreateTaskResultSchema,
+  ErrorResultSchema,
+  FileDiffSchema,
+  IDENTITY_PATH,
+  ReviewSchema,
+  TASKS_PATH,
+  auditQueryString,
+  changePath,
+  taskPath,
+  type AuditQuerySchema,
+  type CreateTaskCommand,
+  type DecideApprovalCommand,
+  type RecordExposureCommand,
+  type RequestChangesCommand,
+  type SendMessageCommand,
+} from '@proofdeck/shared';
+
+async function call<S extends z.ZodType>(schema: S, path: string, body?: unknown, keepalive = false): Promise<z.infer<S>> {
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    keepalive,
+  });
+  const json: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = ErrorResultSchema.safeParse(json);
+    throw new Error(error.success ? error.data.error : `The daemon answered ${response.status}`);
+  }
+  return schema.parse(json);
+}
+
+/** Queries and commands. None of these return state to keep: state arrives on the event stream. */
+export const api = {
+  createTask: (command: CreateTaskCommand) => call(CreateTaskResultSchema, TASKS_PATH, command),
+  approve: (taskId: string) => call(ActionResultSchema, taskPath(taskId, 'approve'), {}),
+  requestChanges: (taskId: string, command: RequestChangesCommand) =>
+    call(ActionResultSchema, taskPath(taskId, 'request-changes'), command),
+  discard: (taskId: string) => call(ActionResultSchema, taskPath(taskId, 'discard'), {}),
+  interrupt: (taskId: string) => call(ActionResultSchema, taskPath(taskId, 'interrupt'), {}),
+  sendMessage: (taskId: string, command: SendMessageCommand) => call(ActionResultSchema, taskPath(taskId, 'message'), command),
+  decide: (taskId: string, command: DecideApprovalCommand) => call(ActionResultSchema, taskPath(taskId, 'decide'), command),
+
+  review: (changeId: string) => call(ReviewSchema, changePath(changeId, 'review')),
+  diff: (changeId: string, path: string) =>
+    call(FileDiffSchema, `${changePath(changeId, 'diff')}?path=${encodeURIComponent(path)}`),
+  /** keepalive lets the report go out even as the page is closing. */
+  exposure: (changeId: string, command: RecordExposureCommand) =>
+    call(ActionResultSchema, changePath(changeId, 'exposure'), command, true),
+
+  events: (query: z.input<typeof AuditQuerySchema>) => call(AuditPageSchema, `${AUDIT_PATH}?${auditQueryString(query)}`),
+  identity: () => call(ActorSchema, IDENTITY_PATH),
+  rename: (displayName: string) => call(ActorSchema, IDENTITY_PATH, { displayName }),
+};
+
+export type Api = typeof api;

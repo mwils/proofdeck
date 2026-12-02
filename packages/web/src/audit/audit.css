@@ -1,0 +1,103 @@
+.audit h1 {
+  margin-bottom: 0.25rem;
+}
+
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem 1rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.audit-filters label {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 0.2rem;
+}
+
+.audit-filters select {
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  min-width: 11rem;
+  max-width: 20rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.audit-filters button.link {
+  padding-bottom: 0.45rem;
+}
+
+.audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.audit-table th,
+.audit-table td {
+  text-align: left;
+  padding: 0.3rem 0.6rem 0.3rem 0;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  font-weight: normal;
+}
+
+.audit-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.audit-table tbody tr:hover {
+  background: var(--panel);
+}
+
+.audit-table[aria-busy='true'] tbody {
+  opacity: 0.6;
+}
+
+.audit-time,
+.audit-actor,
+.audit-type {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.audit-time {
+  color: var(--muted);
+}
+
+.audit-task {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-task a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.audit-task a:hover {
+  text-decoration: underline;
+}
+
+.audit-table td:last-child {
+  overflow-wrap: anywhere;
+}
+
+.audit-more {
+  margin: 0.75rem 0 1.5rem;
+}

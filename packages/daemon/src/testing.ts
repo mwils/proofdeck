@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { Report } from '@proofdeck/shared';
+import type { AgentReport } from '@proofdeck/shared';
 import { formatReport } from './report';
 
 /** Test support: throwaway git repositories and small helpers. Not used by the daemon itself. */
@@ -51,7 +51,7 @@ export function makeRepo(files: Record<string, string> = { 'README.md': '# demo\
   };
 }
 
-export const report = (over: Partial<Report> = {}): string =>
+export const report = (over: Partial<AgentReport> = {}): string =>
   formatReport({ summary: 'Did the thing.', assumptions: [], uncertainties: [], ...over });
 
 export async function waitFor(condition: () => boolean, what: string, timeoutMs = 5000): Promise<void> {

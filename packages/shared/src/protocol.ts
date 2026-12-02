@@ -1,16 +1,25 @@
 import { z } from 'zod';
-import { EventSchema } from './events';
+import { EventSchema, ExposureKindSchema } from './events';
 
 /*
  * HTTP surface of the daemon.
  *
  *   POST /tasks                       CreateTaskCommand   -> CreateTaskResult
  *   GET  /tasks                                           -> folded State
- *   GET  /tasks/:id/review                                -> Review
- *   GET  /tasks/:id/diff?path=...                         -> FileDiff
  *   POST /tasks/:id/approve                               -> ActionResult
  *   POST /tasks/:id/request-changes   RequestChangesCommand -> ActionResult
  *   POST /tasks/:id/discard                               -> ActionResult
+ *   POST /tasks/:id/interrupt                             -> ActionResult
+ *   POST /tasks/:id/message           SendMessageCommand  -> ActionResult
+ *   POST /tasks/:id/decide            DecideApprovalCommand -> ActionResult
+ *
+ *   GET  /changes/:id/review                              -> Review
+ *   GET  /changes/:id/diff?path=...                       -> FileDiff
+ *   POST /changes/:id/exposure        RecordExposureCommand -> ActionResult
+ *
+ *   GET  /identity                                        -> Actor
+ *   POST /identity                    SetIdentityCommand  -> Actor
+ *   GET  /audit?taskId=&actor=&type=&beforeSeq=&limit=    -> AuditPage
  *
  * Errors are { error: string } with a 4xx/5xx status.
  */
@@ -18,8 +27,23 @@ export const TASKS_PATH = '/tasks';
 /** WebSocket: connect to `${EVENTS_PATH}?afterSeq=N` to replay events with seq > N, then stream live. */
 export const EVENTS_PATH = '/events';
 
-export const taskPath = (taskId: string, action: 'review' | 'diff' | 'approve' | 'request-changes' | 'discard') =>
+export const CHANGES_PATH = '/changes';
+export const IDENTITY_PATH = '/identity';
+
+export type TaskAction =
+  | 'approve'
+  | 'request-changes'
+  | 'discard'
+  | 'interrupt'
+  | 'message'
+  | 'decide';
+
+export const taskPath = (taskId: string, action: TaskAction) =>
   `${TASKS_PATH}/${encodeURIComponent(taskId)}/${action}`;
+
+/** Review, diff and exposure are addressed to a Change, whatever its origin. */
+export const changePath = (changeId: string, action: 'review' | 'diff' | 'exposure') =>
+  `${CHANGES_PATH}/${encodeURIComponent(changeId)}/${action}`;
 
 export const CreateTaskCommandSchema = z.object({
   /** Any path inside a git repository on the daemon's machine. */
@@ -38,6 +62,38 @@ export const RequestChangesCommandSchema = z.object({
   message: z.string().trim().min(1).max(20_000),
 });
 export type RequestChangesCommand = z.infer<typeof RequestChangesCommandSchema>;
+
+/** A message for the running agent, delivered mid-run. */
+export const SendMessageCommandSchema = z.object({
+  text: z.string().trim().min(1).max(20_000),
+});
+export type SendMessageCommand = z.infer<typeof SendMessageCommandSchema>;
+
+/** A person's answer to a pending ApprovalRequested. */
+export const DecideApprovalCommandSchema = z.object({
+  requestId: z.string().min(1),
+  decision: z.enum(['allow', 'deny']),
+  /** Passed to the agent when denying, so it knows what to do instead. */
+  note: z.string().trim().max(2000).optional(),
+});
+export type DecideApprovalCommand = z.infer<typeof DecideApprovalCommandSchema>;
+
+/** The web client reporting that a person had part of a review open. */
+export const RecordExposureCommandSchema = z.object({
+  kind: ExposureKindSchema,
+  /** File path, decision id, or "summary". */
+  target: z.string().min(1).max(2000),
+  /** The head of the Change that was on screen. */
+  headSha: z.string().min(1).max(100),
+  durationMs: z.number().nonnegative(),
+});
+export type RecordExposureCommand = z.infer<typeof RecordExposureCommandSchema>;
+
+/** Change the name shown for the local user. The id stays the same. */
+export const SetIdentityCommandSchema = z.object({
+  displayName: z.string().trim().min(1).max(100),
+});
+export type SetIdentityCommand = z.infer<typeof SetIdentityCommandSchema>;
 
 export const ActionResultSchema = z.object({ ok: z.literal(true) });
 export const ErrorResultSchema = z.object({ error: z.string() });

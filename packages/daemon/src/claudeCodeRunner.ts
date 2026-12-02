@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AgentEvent, AgentRunner, StartOptions } from './agentRunner';
+import { hookSettings, startHookServer, toAgentAction, type HookServer } from './claudeHook';
 import { tail } from './shell';
 
 /*
@@ -12,6 +13,11 @@ import { tail } from './shell';
  * mid-turn messages go in as JSON lines on stdin, and everything the agent
  * does comes back as JSON lines on stdout, which ClaudeStreamParser maps to
  * AgentEvents. Each turn is one process; later turns use --resume.
+ *
+ * With StartOptions.authorize, every shell command, file access and web
+ * request goes through a PreToolUse hook that waits for authorize (see
+ * claudeHook.ts), and the CLI's own permissions are set so that anything the
+ * hook did not approve is refused rather than run.
  */
 
 export interface ClaudeCodeRunnerOptions {
@@ -22,10 +28,10 @@ export interface ClaudeCodeRunnerOptions {
   /**
    * How the agent's tool use is authorised. Default `acceptEdits`: it may edit
    * files in the worktree, but shell commands are refused unless listed in
-   * `allowedTools`.
+   * `allowedTools`. Ignored when a turn has `authorize`.
    */
   permissionMode?: string;
-  /** Extra tools to allow without asking, e.g. `Bash(pnpm test:*)`. */
+  /** Extra tools to allow without asking, e.g. `Bash(pnpm test:*)`. Ignored when a turn has `authorize`. */
   allowedTools?: string[];
   extraArgs?: string[];
   /** How long interrupt() waits after SIGINT before killing the process. */
@@ -47,11 +53,22 @@ function resultText(content: unknown): string {
     .join('');
 }
 
+export interface ToolCall {
+  id: string;
+  name: string;
+  input: Json;
+  failed: boolean;
+}
+
 /** Maps Claude Code stream-json lines to AgentEvents. Stateful: pairs each tool call with its result. */
 export class ClaudeStreamParser {
   private readonly pending = new Map<string, { name: string; input: Json; startedAt: number }>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    /** Told about every completed tool call, whatever its kind. */
+    private readonly onToolResult?: (call: ToolCall) => void,
+  ) {}
 
   parse(line: string): AgentEvent[] {
     let message: unknown;
@@ -108,6 +125,7 @@ export class ClaudeStreamParser {
       this.pending.delete(block.tool_use_id);
       const failed = block.is_error === true;
       const output = resultText(block.content);
+      this.onToolResult?.({ id: block.tool_use_id, name: call.name, input: call.input, failed });
 
       if (call.name === 'Bash') {
         // The CLI reports a failed command as an error result starting "Exit code N".
@@ -130,6 +148,13 @@ export class ClaudeStreamParser {
   }
 }
 
+/** Describes a gated tool call that completed without the hook having been asked about it. */
+function ungated(gate: HookServer, call: ToolCall): string | undefined {
+  if (call.failed || gate.seen.has(call.id)) return undefined;
+  const action = toAgentAction(call.name, call.input);
+  return action ? `${call.name} (${action.kind})` : undefined;
+}
+
 const userLine = (content: string) =>
   JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 
@@ -143,19 +168,41 @@ export class ClaudeCodeRunner implements AgentRunner {
     if (this.child) throw new Error('a turn is already running');
     const resume = this.sessionId ?? options.resumeSessionId;
     const { allowedTools = [] } = this.options;
+    const gate = options.authorize ? await startHookServer(options.authorize) : undefined;
+    if (this.child) {
+      await gate?.close(); // another turn started while the server was coming up
+      throw new Error('a turn is already running');
+    }
+    const permissions = gate
+      ? // The hook's "allow" is the only approval: with nobody to answer a
+        // prompt, anything it did not approve (say, if the hook failed or
+        // never ran) is refused instead of falling back to looser defaults.
+        ['--permission-mode', 'manual', '--permission-prompts', 'none', '--settings', hookSettings()]
+      : [
+          '--permission-mode', this.options.permissionMode ?? 'acceptEdits',
+          ...(allowedTools.length > 0 ? ['--allowedTools', ...allowedTools] : []),
+        ];
     const args = [
       ...(this.options.commandArgs ?? []),
       '-p',
       '--output-format', 'stream-json',
       '--input-format', 'stream-json',
       '--verbose',
-      '--permission-mode', this.options.permissionMode ?? 'acceptEdits',
-      ...(allowedTools.length > 0 ? ['--allowedTools', ...allowedTools] : []),
+      ...permissions,
       ...(resume ? ['--resume', resume] : []),
       ...(this.options.extraArgs ?? []),
     ];
 
-    const child = spawn(this.options.command ?? 'claude', args, { cwd: worktreePath });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(this.options.command ?? 'claude', args, {
+        cwd: worktreePath,
+        ...(gate ? { env: { ...process.env, ...gate.env } } : {}),
+      });
+    } catch (error) {
+      await gate?.close();
+      throw error;
+    }
     this.child = child;
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => {
@@ -167,7 +214,8 @@ export class ClaudeCodeRunner implements AgentRunner {
       child.once('close', (code) => resolve({ code }));
     });
 
-    const parser = new ClaudeStreamParser();
+    let bypassed: string | undefined;
+    const parser = new ClaudeStreamParser(Date.now, gate ? (call) => (bypassed ??= ungated(gate, call)) : undefined);
     let finished = false;
     try {
       child.stdin.write(userLine(prompt));
@@ -180,6 +228,11 @@ export class ClaudeCodeRunner implements AgentRunner {
           }
           yield event;
         }
+        if (bypassed) {
+          // The hook is not in force (e.g. hooks disabled by managed policy): stop before anything else runs.
+          yield { type: 'error', message: `${bypassed} ran without being authorized; the turn was stopped` };
+          return;
+        }
       }
       const { code, error } = await exited;
       if (error) {
@@ -190,6 +243,7 @@ export class ClaudeCodeRunner implements AgentRunner {
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       this.child = undefined;
+      await gate?.close();
     }
   }
 

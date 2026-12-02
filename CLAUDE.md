@@ -24,8 +24,31 @@ This repo is an AI-native development console. The unit of work is a TASK
 - Strict TypeScript, pnpm workspaces, Vitest. Every change ships with
   tests and must pass typecheck, lint, and test before it is called done.
 
+## Comprehension model
+
+The product focus is comprehension debt: keeping a person's understanding of
+the codebase current as agents change it.
+
+- Comprehension is tracked against a Change (repo, baseSha, headSha, origin),
+  never against a task. A task is one origin of a Change. Area, DecisionMade,
+  ReviewExposure and approval-depth events carry a changeId, not a taskId.
+- Exposure is tied to the head it was viewed at. If later commits touch a
+  file, an earlier view of it no longer counts.
+- Exposure and approval depth are facts, not scores. Nothing is gated on them.
+- Actors are { id, displayName } with a stable id. There is no login.
+- Event schemas only change additively: a log written by an older build must
+  always parse.
+
 ## Commands
 
 - `pnpm check` runs typecheck, lint, and test across the workspace.
 - `pnpm typecheck`, `pnpm lint`, `pnpm test` run each one alone.
 - `pnpm dev` starts the daemon (port 4317) and the web app together.
+- `PROOFDECK_RUNNER=fake pnpm dev` uses a scripted agent instead of a real one.
+
+## Repo files proofdeck reads (in the repo a task runs against)
+
+- `.proofdeck/config.json`: `setup` and `checks` commands, and `areas`
+  (system area name to path globs).
+- `.proofdeck/policy.json`: rules mapping shell commands, file paths and
+  network hosts to allow, ask or deny. Read from the task's base commit.

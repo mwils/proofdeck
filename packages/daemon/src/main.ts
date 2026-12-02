@@ -5,6 +5,7 @@ import type { CreateRunner } from './agentRunner';
 import { ClaudeCodeRunner } from './claudeCodeRunner';
 import { createDemoRunner } from './demoRunner';
 import { EventStore } from './eventStore';
+import { Identity } from './identity';
 import { startServer } from './server';
 import { TaskManager } from './taskManager';
 
@@ -33,7 +34,8 @@ mkdirSync(dirname(dbPath), { recursive: true });
 const store = new EventStore(dbPath);
 const tasks = new TaskManager({ store, createRunner, worktreeRoot: join(home, 'worktrees') });
 tasks.recover();
-const server = await startServer({ store, tasks, port });
+const identity = new Identity(join(home, 'identity.json'));
+const server = await startServer({ store, tasks, identity, port });
 console.log(`proofdeck daemon on http://127.0.0.1:${server.port} (runner: ${runnerKind}, log: ${dbPath})`);
 
 const shutdown = () => {

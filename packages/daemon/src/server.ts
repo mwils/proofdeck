@@ -1,23 +1,33 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { userInfo } from 'node:os';
 import { WebSocketServer } from 'ws';
 import type { z } from 'zod';
 import {
+  AUDIT_PATH,
+  AuditQuerySchema,
   CreateTaskCommandSchema,
+  DecideApprovalCommandSchema,
   EVENTS_PATH,
+  IDENTITY_PATH,
+  RecordExposureCommandSchema,
   RequestChangesCommandSchema,
+  SendMessageCommandSchema,
+  SetIdentityCommandSchema,
   TASKS_PATH,
   type Event,
   type ServerMessage,
 } from '@proofdeck/shared';
+import { queryAudit } from './audit';
 import type { EventStore } from './eventStore';
+import { Identity } from './identity';
 import { buildReview, readDiff } from './review';
 import { TaskError, type TaskManager } from './taskManager';
 
 export interface ServerOptions {
   store: EventStore;
   tasks: TaskManager;
+  /** Who commands are attributed to. Defaults to an identity that is not saved anywhere. */
+  identity?: Identity;
   /** 0 picks a free port. */
   port?: number;
   host?: string;
@@ -49,18 +59,11 @@ function isLocal(req: IncomingMessage): boolean {
   }
 }
 
-/** Who is issuing a command. There is no login yet: the client states a name, defaulting to the OS user. */
-function actorOf(req: IncomingMessage): string {
-  const header = req.headers['x-proofdeck-actor'];
-  const stated = (Array.isArray(header) ? header[0] : header)?.trim().slice(0, 64);
-  return `user:${stated || userInfo().username}`;
-}
-
 export async function startServer(options: ServerOptions): Promise<DaemonServer> {
-  const { store, tasks, port = 0, host = '127.0.0.1' } = options;
+  const { store, tasks, port = 0, host = '127.0.0.1', identity = new Identity(null) } = options;
 
   const http = createServer((req, res) => {
-    handleHttp(store, tasks, req, res).catch((error: unknown) => {
+    handleHttp({ store, tasks, identity }, req, res).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
       } else if (error instanceof TaskError) {
@@ -126,10 +129,10 @@ export async function startServer(options: ServerOptions): Promise<DaemonServer>
 }
 
 const TASK_ROUTE = /^\/tasks\/([^/]+)\/([a-z-]+)$/;
+const CHANGE_ROUTE = /^\/changes\/([^/]+)\/([a-z-]+)$/;
 
 async function handleHttp(
-  store: EventStore,
-  tasks: TaskManager,
+  { store, tasks, identity }: Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity'>>,
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
@@ -140,51 +143,69 @@ async function handleHttp(
   const url = new URL(req.url ?? '/', 'http://localhost');
   const { pathname } = url;
   const method = req.method ?? 'GET';
+  // Every command is attributed to the one local person. There is no login.
+  const actor = identity.current;
+  const ok = () => sendJson(res, 200, { ok: true });
 
-  if (method === 'GET' && pathname === '/health') {
-    sendJson(res, 200, { ok: true });
-    return;
-  }
-  if (method === 'GET' && pathname === TASKS_PATH) {
-    sendJson(res, 200, tasks.state);
-    return;
-  }
+  if (method === 'GET' && pathname === '/health') return ok();
+  if (method === 'GET' && pathname === TASKS_PATH) return sendJson(res, 200, tasks.state);
   if (method === 'POST' && pathname === TASKS_PATH) {
     const command = await readCommand(req, CreateTaskCommandSchema);
-    sendJson(res, 201, await tasks.createTask(command, actorOf(req)));
-    return;
+    return sendJson(res, 201, await tasks.createTask(command, actor));
+  }
+  if (method === 'GET' && pathname === IDENTITY_PATH) return sendJson(res, 200, actor);
+  if (method === 'POST' && pathname === IDENTITY_PATH) {
+    const command = await readCommand(req, SetIdentityCommandSchema);
+    return sendJson(res, 200, identity.rename(command.displayName));
+  }
+  if (method === 'GET' && pathname === AUDIT_PATH) {
+    const query = AuditQuerySchema.safeParse(Object.fromEntries(url.searchParams));
+    if (!query.success) throw new TaskError(400, `invalid audit query: ${query.error.issues.map((i) => i.message).join('; ')}`);
+    return sendJson(res, 200, queryAudit(store, query.data));
   }
 
-  const route = TASK_ROUTE.exec(pathname);
-  if (route) {
-    const taskId = decodeURIComponent(route[1]!);
-    const action = `${method} ${route[2]!}`;
-    switch (action) {
+  const change = CHANGE_ROUTE.exec(pathname);
+  if (change) {
+    const changeId = decodeURIComponent(change[1]!);
+    switch (`${method} ${change[2]!}`) {
       case 'GET review':
-        sendJson(res, 200, await buildReview(store, taskId));
-        return;
+        return sendJson(res, 200, await buildReview(tasks.state, store, changeId));
       case 'GET diff': {
         const path = url.searchParams.get('path');
         if (!path) throw new TaskError(400, 'path is required');
-        sendJson(res, 200, await readDiff(store, taskId, path));
-        return;
+        return sendJson(res, 200, await readDiff(tasks.state, changeId, path));
       }
+      case 'POST exposure':
+        tasks.recordExposure(changeId, await readCommand(req, RecordExposureCommandSchema), actor);
+        return ok();
+    }
+  }
+
+  const task = TASK_ROUTE.exec(pathname);
+  if (task) {
+    const taskId = decodeURIComponent(task[1]!);
+    switch (`${method} ${task[2]!}`) {
       case 'POST approve':
         requireJson(req);
-        await tasks.approve(taskId, actorOf(req));
-        sendJson(res, 200, { ok: true });
-        return;
-      case 'POST request-changes': {
-        const command = await readCommand(req, RequestChangesCommandSchema);
-        tasks.requestChanges(taskId, command.message, actorOf(req));
-        sendJson(res, 200, { ok: true });
-        return;
-      }
+        await tasks.approve(taskId, actor);
+        return ok();
+      case 'POST request-changes':
+        tasks.requestChanges(taskId, (await readCommand(req, RequestChangesCommandSchema)).message, actor);
+        return ok();
       case 'POST discard':
         requireJson(req);
-        await tasks.discard(taskId, actorOf(req));
-        sendJson(res, 200, { ok: true });
-        return;
+        await tasks.discard(taskId, actor);
+        return ok();
+      case 'POST interrupt':
+        requireJson(req);
+        await tasks.interrupt(taskId, actor);
+        return ok();
+      case 'POST message':
+        await tasks.sendMessage(taskId, (await readCommand(req, SendMessageCommandSchema)).text, actor);
+        return ok();
+      case 'POST decide':
+        tasks.decideApproval(taskId, await readCommand(req, DecideApprovalCommandSchema), actor);
+        return ok();
     }
   }
 

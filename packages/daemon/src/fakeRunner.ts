@@ -1,5 +1,6 @@
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import type { AgentAction } from '@proofdeck/shared';
 import type { AgentEvent, AgentRunner, StartOptions } from './agentRunner';
 
 export type FakeStep =
@@ -8,6 +9,12 @@ export type FakeStep =
   | { type: 'edit'; path: string; content: string | null }
   /** Reports a command as run without running anything. */
   | { type: 'command'; command: string; exitCode?: number; output?: string; durationMs?: number }
+  /**
+   * Attempts an action that needs authorising, as a real agent would before a
+   * tool call. If allowed, the `then` steps run; if refused, the agent says so
+   * and carries on with the rest of the script.
+   */
+  | { type: 'attempt'; action: AgentAction; then?: FakeStep[] }
   /** Holds the turn open until the promise settles or the runner is interrupted. */
   | { type: 'wait'; for: Promise<unknown> }
   /** Ends the turn with this final message. */
@@ -59,9 +66,19 @@ export class FakeRunner implements AgentRunner {
 
     try {
       yield { type: 'session', sessionId: resumeSessionId ?? this.sessionId };
-      for (const step of steps) {
+      const queue = [...steps];
+      for (let step = queue.shift(); step; step = queue.shift()) {
         if (interrupted) return;
         switch (step.type) {
+          case 'attempt': {
+            const verdict = options.authorize
+              ? await Promise.race([options.authorize(step.action), interruption])
+              : { allow: true };
+            if (!verdict) return; // interrupted while waiting for a decision
+            if (verdict.allow) queue.unshift(...(step.then ?? []));
+            else yield { type: 'message', text: `Refused: ${verdict.reason ?? 'no reason given'}` };
+            break;
+          }
           case 'message':
             yield { type: 'message', text: step.text };
             break;

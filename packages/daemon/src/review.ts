@@ -1,11 +1,12 @@
 import {
+  UNMAPPED_AREA,
   buildEvidence,
-  fold,
+  decisionGaps,
   scoreFiles,
   type FileChange,
   type FileDiff,
   type Review,
-  type ScoredFile,
+  type State,
 } from '@proofdeck/shared';
 import type { EventStore } from './eventStore';
 import { git, gitTry } from './git';
@@ -16,6 +17,18 @@ const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 const STATUS: Record<string, FileChange['status']> = { A: 'added', D: 'deleted' };
 
 /** Changed files between two commits. Renames are reported as a delete plus an add. */
+/** Git blob id of every file at `commit`, by path. */
+export async function blobsAt(repoPath: string, commit: string): Promise<Map<string, string>> {
+  const tree = await git(repoPath, ['ls-tree', '-r', '-z', commit]);
+  const blobs = new Map<string, string>();
+  for (const entry of tree.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    const oid = entry.slice(0, tab).split(' ')[2];
+    if (oid) blobs.set(entry.slice(tab + 1), oid);
+  }
+  return blobs;
+}
+
 export async function changedFiles(repoPath: string, base: string, head: string): Promise<FileChange[]> {
   const range = [base, head];
   const [numstat, nameStatus] = await Promise.all([
@@ -29,6 +42,10 @@ export async function changedFiles(repoPath: string, base: string, head: string)
     statuses.set(parts[i + 1]!, STATUS[parts[i]!] ?? 'modified');
   }
 
+  return parseNumstat(numstat, statuses);
+}
+
+function parseNumstat(numstat: string, statuses: Map<string, FileChange['status']>): FileChange[] {
   return numstat
     .split('\0')
     .filter(Boolean)
@@ -46,58 +63,64 @@ export async function changedFiles(repoPath: string, base: string, head: string)
     });
 }
 
-/** Everything the review view shows, derived from the task's events and its commits. */
-export async function buildReview(store: EventStore, taskId: string): Promise<Review> {
-  const events = store.read(taskId);
-  const task = fold(events).tasks[taskId];
-  if (!task) throw new TaskError(404, `no task ${taskId}`);
+/**
+ * Everything the review surface shows for one Change. The files, their risk
+ * and their diffs come from the Change's commits alone, so this works the
+ * same whatever produced it. The report and the evidence come from the
+ * origin: for a task, its latest run and what ran during it.
+ */
+export async function buildReview(state: State, store: EventStore, changeId: string): Promise<Review> {
+  const change = state.changes[changeId];
+  if (!change) throw new TaskError(404, `no change ${changeId}`);
+  const task = change.origin.kind === 'task' ? state.tasks[change.origin.ref] : undefined;
 
-  let files: ScoredFile[] = [];
+  let files: Review['files'] = [];
   let filesError: string | null = null;
-  const { repoPath, baseCommit, headCommit } = task;
-  if (repoPath && baseCommit && headCommit) {
-    try {
-      const [changes, tree] = await Promise.all([
-        changedFiles(repoPath, baseCommit, headCommit),
-        git(repoPath, ['ls-tree', '-r', '--name-only', '-z', headCommit]),
-      ]);
-      files = scoreFiles(changes, tree.split('\0').filter(Boolean));
-    } catch (error) {
-      filesError = error instanceof Error ? error.message : String(error);
-    }
+  try {
+    const [changes, tree] = await Promise.all([
+      changedFiles(change.repo, change.baseSha, change.headSha),
+      git(change.repo, ['ls-tree', '-r', '--name-only', '-z', change.headSha]),
+    ]);
+    const areas = new Map(change.files.map((file) => [file.path, file.area]));
+    files = scoreFiles(changes, tree.split('\0').filter(Boolean)).map((file) => ({
+      ...file,
+      area: areas.get(file.path) ?? UNMAPPED_AREA,
+    }));
+  } catch (error) {
+    filesError = error instanceof Error ? error.message : String(error);
   }
 
   return {
-    taskId,
-    report: task.report,
-    runCompleted: task.runs > 0,
-    evidence: buildEvidence(events),
+    changeId,
+    headSha: change.headSha,
+    report: task?.report ?? null,
+    evidence: buildEvidence(task ? store.read(task.id) : []),
     files,
+    decisionGaps: decisionGaps(change.files, change.decisions),
     filesError,
   };
 }
 
 /** Both sides of one changed file, for the diff editor. */
-export async function readDiff(store: EventStore, taskId: string, path: string): Promise<FileDiff> {
-  const task = fold(store.read(taskId)).tasks[taskId];
-  if (!task) throw new TaskError(404, `no task ${taskId}`);
-  const { repoPath, baseCommit, headCommit } = task;
-  if (!repoPath || !baseCommit || !headCommit) throw new TaskError(409, 'This task has no changes yet');
+export async function readDiff(state: State, changeId: string, path: string): Promise<FileDiff> {
+  const change = state.changes[changeId];
+  if (!change) throw new TaskError(404, `no change ${changeId}`);
+  const { repo, baseSha, headSha } = change;
 
   // Only files that are part of the change can be read through this endpoint.
-  const change = (await changedFiles(repoPath, baseCommit, headCommit)).find((file) => file.path === path);
-  if (!change) throw new TaskError(404, `${path} is not part of this change`);
+  const file = (await changedFiles(repo, baseSha, headSha)).find((candidate) => candidate.path === path);
+  if (!file) throw new TaskError(404, `${path} is not part of this change`);
 
   const side = async (commit: string, exists: boolean) => {
     if (!exists) return '';
-    const shown = await gitTry(repoPath, ['show', `${commit}:${path}`]);
+    const shown = await gitTry(repo, ['show', `${commit}:${path}`]);
     return shown.code === 0 ? shown.stdout : '';
   };
   const [original, modified] = await Promise.all([
-    side(baseCommit, change.status !== 'added'),
-    side(headCommit, change.status !== 'deleted'),
+    side(baseSha, file.status !== 'added'),
+    side(headSha, file.status !== 'deleted'),
   ]);
-  const unreadable = change.binary || original.length + modified.length > MAX_DIFF_BYTES;
+  const unreadable = file.binary || original.length + modified.length > MAX_DIFF_BYTES;
   return unreadable
     ? { path, original: '', modified: '', unreadable: true }
     : { path, original, modified, unreadable: false };

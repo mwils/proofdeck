@@ -1,3 +1,5 @@
+import type { AgentAction } from '@proofdeck/shared';
+
 /**
  * The only way the daemon reaches a coding agent. Vendor specifics (CLIs,
  * SDKs, wire formats) live in implementations of this interface and nowhere
@@ -19,9 +21,23 @@ export interface AgentRunner {
   sendMessage(text: string): Promise<void>;
 }
 
+export interface Authorization {
+  allow: boolean;
+  /** Shown to the agent when the action is refused. */
+  reason?: string;
+}
+
 export interface StartOptions {
   /** Lets a fresh runner pick up a session started by an earlier one (e.g. after a daemon restart). */
   resumeSessionId?: string;
+  /**
+   * Asked before the agent runs a shell command, reads or writes a file, or
+   * makes a network request. The runner must wait for the answer (which can
+   * take as long as a person takes to decide) and must not let the action
+   * happen unless `allow` is true. When omitted, the runner applies its own
+   * defaults.
+   */
+  authorize?: (action: AgentAction) => Promise<Authorization>;
 }
 
 export type AgentEvent =

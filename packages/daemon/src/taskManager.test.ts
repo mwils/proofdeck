@@ -1,14 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { fold, type Event } from '@proofdeck/shared';
+import { DAEMON_ACTOR, fold, type Event } from '@proofdeck/shared';
 import { EventStore } from './eventStore';
 import { FakeRunner, type FakeScript } from './fakeRunner';
 import { buildReview, readDiff } from './review';
 import { TaskError, TaskManager } from './taskManager';
 import { gate, makeRepo, report, type TempRepo } from './testing';
 
-const USER = 'user:tester';
+const USER = { id: 'user:tester', displayName: 'tester' };
 
 let repo: TempRepo;
 let store: EventStore;
@@ -42,6 +42,7 @@ afterEach(async () => {
   repo.cleanup();
 });
 
+const changeOf = (taskId: string) => tasks.task(taskId).changeIds.at(-1)!;
 const create = async (prompt = 'Fix the cart total') =>
   (await tasks.createTask({ repoPath: repo.path, prompt }, USER)).taskId;
 const types = (taskId: string) => store.read(taskId).map((event) => event.type);
@@ -138,7 +139,7 @@ describe('mapping what the agent does to events', () => {
       ['src/new.ts', 'create'],
       ['README.md', 'delete'],
     ]);
-    expect(ofType(taskId, 'CommandRan').map((e) => [e.command, e.exitCode, e.durationMs, e.outputTail, e.actor])).toEqual([
+    expect(ofType(taskId, 'CommandRan').map((e) => [e.command, e.exitCode, e.durationMs, e.outputTail, e.actor?.id])).toEqual([
       ['pnpm test', 1, 40, '1 failed', 'agent'],
       ['pnpm test', 0, 35, '3 passed', 'agent'],
     ]);
@@ -239,11 +240,11 @@ describe('checks', () => {
       ['after', 'test -f fixed.txt', 0],
       ['after', 'echo "Tests  3 passed (3)"', 0],
     ]);
-    expect(ofType(taskId, 'CheckRan')[2]).toMatchObject({ counts: { passed: 3, failed: 0 }, actor: 'daemon' });
+    expect(ofType(taskId, 'CheckRan')[2]).toMatchObject({ counts: { passed: 3, failed: 0 }, actor: DAEMON_ACTOR });
     // Checks ran in the worktree, not the user's checkout.
     expect(existsSync(join(repo.path, 'setup.log'))).toBe(false);
 
-    const review = await buildReview(store, taskId);
+    const review = await buildReview(tasks.state, store, changeOf(taskId));
     expect(review.evidence.checks.map((c) => [c.command, c.verdict])).toEqual([
       ['test -f fixed.txt', 'fixed'],
       ['echo "Tests  3 passed (3)"', 'still_passing'],
@@ -260,7 +261,7 @@ describe('checks', () => {
     ];
     const taskId = await create();
     await tasks.idle();
-    const review = await buildReview(store, taskId);
+    const review = await buildReview(tasks.state, store, changeOf(taskId));
     expect(review.evidence.checks).toMatchObject([{ command: 'test ! -f broken.txt', verdict: 'regressed' }]);
   });
 
@@ -321,7 +322,7 @@ describe('discard', () => {
     expect(worktreesOf()).toHaveLength(1);
     expect(tasks.task(taskId)).toMatchObject({ status: 'discarded', worktreePath: null });
     expect(types(taskId).slice(-3)).toEqual(['TaskDiscarded', 'WorktreeRemoved', 'TaskStatusChanged']);
-    expect(ofType(taskId, 'TaskDiscarded')[0]!.actor).toBe(USER);
+    expect(ofType(taskId, 'TaskDiscarded')[0]!.actor).toEqual(USER);
     expect(repo.git('status', '--porcelain')).toBe('');
   });
 
@@ -432,7 +433,7 @@ describe('approve', () => {
     expect(existsSync(before.worktreePath!)).toBe(false);
     expect(repo.git('branch', '--list', before.branch!)).toBe('');
     expect(types(taskId).slice(-4)).toEqual(['ReviewApproved', 'TaskMerged', 'WorktreeRemoved', 'TaskStatusChanged']);
-    expect(ofType(taskId, 'ReviewApproved')[0]!.actor).toBe(USER);
+    expect(ofType(taskId, 'ReviewApproved')[0]!.actor).toEqual(USER);
   });
 
   it('merges when the base branch has moved on without conflict', async () => {
@@ -507,8 +508,8 @@ describe('review', () => {
     const taskId = await create();
     await tasks.idle();
 
-    const review = await buildReview(store, taskId);
-    expect(review).toMatchObject({ taskId, runCompleted: true, report: { summary: 'Reviewed.' }, filesError: null });
+    const review = await buildReview(tasks.state, store, changeOf(taskId));
+    expect(review).toMatchObject({ changeId: changeOf(taskId), report: { summary: 'Reviewed.' }, filesError: null });
     expect(review.files.map((f) => [f.path, f.status, f.level])).toEqual([
       ['src/auth/login.ts', 'added', 'high'],
       ['src/cart.ts', 'modified', 'low'],
@@ -516,15 +517,15 @@ describe('review', () => {
     ]);
     expect(review.files[1]).toMatchObject({ additions: 1, deletions: 1 });
 
-    expect(await readDiff(store, taskId, 'src/cart.ts')).toEqual({
+    expect(await readDiff(tasks.state, changeOf(taskId), 'src/cart.ts')).toEqual({
       path: 'src/cart.ts',
       original: 'export const total = 1;\n',
       modified: 'export const total = 2;\n',
       unreadable: false,
     });
-    expect(await readDiff(store, taskId, 'src/auth/login.ts')).toMatchObject({ original: '', modified: 'export const login = () => true;\n' });
-    expect(await readDiff(store, taskId, 'README.md')).toMatchObject({ original: '# demo\n', modified: '' });
-    await expect(readDiff(store, taskId, '.git/config')).rejects.toMatchObject({ status: 404 });
+    expect(await readDiff(tasks.state, changeOf(taskId), 'src/auth/login.ts')).toMatchObject({ original: '', modified: 'export const login = () => true;\n' });
+    expect(await readDiff(tasks.state, changeOf(taskId), 'README.md')).toMatchObject({ original: '# demo\n', modified: '' });
+    await expect(readDiff(tasks.state, changeOf(taskId), '.git/config')).rejects.toMatchObject({ status: 404 });
   });
 
   it('still shows the change after the task is merged and its worktree is gone', async () => {
@@ -532,9 +533,9 @@ describe('review', () => {
     const taskId = await create();
     await tasks.idle();
     await tasks.approve(taskId, USER);
-    const review = await buildReview(store, taskId);
+    const review = await buildReview(tasks.state, store, changeOf(taskId));
     expect(review.files.map((f) => f.path)).toEqual(['src/cart.ts']);
-    expect((await readDiff(store, taskId, 'src/cart.ts')).modified).toBe('export const total = 2;\n');
+    expect((await readDiff(tasks.state, changeOf(taskId), 'src/cart.ts')).modified).toBe('export const total = 2;\n');
   });
 });
 

@@ -54,6 +54,22 @@ export function createDemoRunner(): FakeRunner {
             'The session expiry path has no test: I could not find an existing harness for auth code.',
             'The migration has not been run against a real database.',
           ],
+          decisions: [
+            {
+              summary: 'Track idle time in a last_seen_at column rather than in the session cookie',
+              rationale: 'The server has to be able to expire a session the client still holds; a cookie timestamp can be replayed.',
+              alternativesRejected: ['Short-lived cookie with a refresh token', 'Expiry timestamp inside the signed cookie'],
+              areas: [],
+              files: ['db/migrations/0007_session_expiry.sql', 'src/auth/session.ts'],
+            },
+            {
+              summary: 'Apply the discount after tax',
+              rationale: 'The failing test encodes the intended order, and the pricing page describes the discount as off the total.',
+              alternativesRejected: ['Discount before tax, as the code did'],
+              areas: [],
+              files: ['src/cart.ts'],
+            },
+          ],
         })}`,
       },
     ];

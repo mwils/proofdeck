@@ -3,3 +3,7 @@ export * from './fold';
 export * from './protocol';
 export * from './review';
 export * from './risk';
+export * from './audit';
+export * from './policy';
+export * from './areas';
+export * from './comprehension';

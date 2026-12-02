@@ -42,6 +42,8 @@ interface PathRule {
   label: string;
   points: number;
   pattern: RegExp;
+  /** The rule is about executable behaviour, so prose and images that merely mention the topic are exempt. */
+  codeOnly?: boolean;
 }
 
 /** Every rule that matches contributes. Order is display order only. */
@@ -50,6 +52,7 @@ export const PATH_RULES: readonly PathRule[] = [
     id: 'auth',
     label: 'Authentication or security code',
     points: 45,
+    codeOnly: true,
     pattern:
       /(^|[/._-])(auth|authn|authz|login|logout|signin|signup|sessions?|passwords?|permissions?|rbac|acl|oauth|sso|jwt|tokens?|secrets?|crypto|security|credentials?)([/._-]|$)/i,
   },
@@ -121,7 +124,10 @@ export function isTestFile(path: string): boolean {
   );
 }
 
+const DOC_EXTENSIONS = new Set(['md', 'mdx', 'txt', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'pdf']);
+
 const isCode = (path: string) => CODE_EXTENSIONS.has(extension(path));
+const isDoc = (path: string) => DOC_EXTENSIONS.has(extension(path));
 
 /** `src/auth/login.test.ts`, `tests/test_login.py`, `login_test.go` and `login.ts` all stem to `login`. */
 function stem(path: string): string {
@@ -160,7 +166,8 @@ function scoreFile(
     reasons.push({ factor, label, points });
 
   // 1. Path patterns.
-  const matched = PATH_RULES.filter((rule) => rule.pattern.test(change.path));
+  const doc = isDoc(change.path);
+  const matched = PATH_RULES.filter((rule) => rule.pattern.test(change.path) && !(rule.codeOnly && doc));
   for (const rule of matched) add('path', rule.label, rule.points);
 
   // 2. Tests. Only asked of code, and not of files a path rule already explains.

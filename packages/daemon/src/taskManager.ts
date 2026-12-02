@@ -3,21 +3,40 @@ import { realpathSync } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import {
+  AGENT_ACTOR,
+  DAEMON_ACTOR,
+  DEFAULT_POLICY,
+  POLICY_PATH,
   applyEvent,
+  approvalDepth,
+  areaFor,
+  decisionGaps,
+  evaluatePolicy,
   fold,
+  parsePolicy,
+  type Actor,
+  type AgentAction,
+  type AgentReport,
+  type AreaMap,
+  type ChangeFile,
+  type ChangeState,
   type CreateTaskCommand,
+  type DecideApprovalCommand,
   type CreateTaskResult,
   type Event,
   type EventInput,
-  type Report,
+  type Policy,
+  type RecordExposureCommand,
   type State,
   type TaskState,
+  type TaskStatus,
 } from '@proofdeck/shared';
-import type { AgentRunner, CreateRunner } from './agentRunner';
+import type { AgentRunner, Authorization, CreateRunner } from './agentRunner';
 import type { EventStore } from './eventStore';
 import { checkedOutAt, git, gitTry, identityArgs } from './git';
-import { loadRepoConfig, REPO_CONFIG_PATH } from './repoConfig';
-import { parseReport, REPORT_INSTRUCTIONS, REPORT_REMINDER } from './report';
+import { loadRepoConfig, loadRepoConfigAt, REPO_CONFIG_PATH } from './repoConfig';
+import { decisionsReminder, parseReport, REPORT_INSTRUCTIONS, REPORT_REMINDER } from './report';
+import { blobsAt, changedFiles } from './review';
 import { parseTestCounts, runShell } from './shell';
 
 /** A command that cannot be carried out; `status` is the HTTP status to answer with. */
@@ -40,8 +59,8 @@ export interface TaskManagerOptions {
   checkTimeoutMs?: number;
 }
 
-const DAEMON = 'daemon';
-const AGENT = 'agent';
+const DAEMON = DAEMON_ACTOR;
+const AGENT = AGENT_ACTOR;
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -73,6 +92,12 @@ export class TaskManager {
   /** The in-flight background work of each task, if any. */
   private readonly active = new Map<string, Promise<void>>();
   private readonly discarding = new Set<string>();
+  /** Tasks a person interrupted, and who did it, until the turn winds down. */
+  private readonly interrupted = new Map<string, Actor>();
+  /** Agents blocked on a person's decision, by approval request id. */
+  private readonly waiting = new Map<string, { taskId: string; resolve: (answer: Authorization) => void }>();
+  private readonly policies = new Map<string, Policy>();
+  private readonly areaMaps = new Map<string, AreaMap>();
   /** Serialises git operations that write to a repository's shared metadata. */
   private readonly repoLocks = new Map<string, Promise<unknown>>();
   private readonly unsubscribe: () => void;
@@ -102,7 +127,10 @@ export class TaskManager {
    */
   recover(): void {
     for (const task of Object.values(this.current.tasks)) {
-      if (task.status === 'queued' || task.status === 'running') {
+      const inProgress = task.status === 'queued' || task.status === 'running' || task.status === 'awaiting_approval';
+      if (inProgress) {
+        // The agent that asked is gone; close its questions so they do not linger as answerable.
+        this.settleApprovals(task.id, DAEMON, 'The daemon restarted before this was decided.');
         this.append({
           type: 'TaskStatusChanged',
           taskId: task.id,
@@ -128,7 +156,7 @@ export class TaskManager {
 
   // ── Commands ────────────────────────────────────────────────────────────
 
-  async createTask(command: CreateTaskCommand, actor: string): Promise<CreateTaskResult> {
+  async createTask(command: CreateTaskCommand, actor: Actor): Promise<CreateTaskResult> {
     const isDirectory = await stat(command.repoPath).then(
       (info) => info.isDirectory(),
       () => false,
@@ -162,7 +190,7 @@ export class TaskManager {
   }
 
   /** Send the reviewer's message to the same agent session and run another turn. */
-  requestChanges(taskId: string, message: string, actor: string): void {
+  requestChanges(taskId: string, message: string, actor: Actor): void {
     const task = this.task(taskId);
     if (task.status !== 'needs_review' && task.status !== 'failed') {
       throw new TaskError(409, `Cannot request changes on a task that is ${task.status}`);
@@ -176,7 +204,7 @@ export class TaskManager {
   }
 
   /** Merge the task branch into the branch it was started from. */
-  async approve(taskId: string, actor: string): Promise<void> {
+  async approve(taskId: string, actor: Actor): Promise<void> {
     const task = this.task(taskId);
     if (task.status !== 'needs_review') {
       throw new TaskError(409, `Cannot approve a task that is ${task.status}`);
@@ -185,6 +213,17 @@ export class TaskManager {
     if (!repoPath || !baseBranch || !headCommit) throw new TaskError(409, 'This task has nothing to merge');
 
     this.append({ type: 'ReviewApproved', taskId, actor });
+    // What this approver had opened beforehand, recorded against the Change. A fact; it does not gate the approval.
+    const change = this.openChange(task);
+    if (change) {
+      this.append({
+        type: 'ChangeApproved',
+        changeId: change.id,
+        headSha: change.headSha,
+        depth: approvalDepth(change, actor.id),
+        actor,
+      });
+    }
     let commit: string;
     try {
       commit = await this.withRepoLock(repoPath, () => this.merge(task, repoPath, baseBranch, headCommit));
@@ -194,12 +233,13 @@ export class TaskManager {
       throw new TaskError(409, reason);
     }
     this.append({ type: 'TaskMerged', taskId, commit, into: baseBranch, actor: DAEMON });
+    if (change) this.append({ type: 'ChangeMerged', changeId: change.id, mergeSha: commit, into: baseBranch, actor: DAEMON });
     await this.removeWorktree(task);
     this.append({ type: 'TaskStatusChanged', taskId, status: 'done', actor: DAEMON });
   }
 
   /** Stop any work in progress and delete the worktree and branch. */
-  async discard(taskId: string, actor: string): Promise<void> {
+  async discard(taskId: string, actor: Actor): Promise<void> {
     const task = this.task(taskId);
     if (task.status === 'done' || task.status === 'discarded' || this.discarding.has(taskId)) {
       throw new TaskError(409, `Cannot discard a task that is ${this.discarding.has(taskId) ? 'being discarded' : task.status}`);
@@ -207,13 +247,189 @@ export class TaskManager {
     this.discarding.add(taskId);
     try {
       this.append({ type: 'TaskDiscarded', taskId, actor });
+      this.settleApprovals(taskId, actor, 'The task was discarded.');
       await this.runners.get(taskId)?.interrupt();
       await this.active.get(taskId);
       await this.removeWorktree(this.task(taskId));
+      const change = this.openChange(this.task(taskId));
+      if (change) this.append({ type: 'ChangeClosed', changeId: change.id, actor: DAEMON });
       this.append({ type: 'TaskStatusChanged', taskId, status: 'discarded', actor: DAEMON });
     } finally {
       this.discarding.delete(taskId);
     }
+  }
+
+  /** A person had part of a review open. Reported by the web client; recorded as is. */
+  recordExposure(changeId: string, command: RecordExposureCommand, actor: Actor): void {
+    if (!this.current.changes[changeId]) throw new TaskError(404, `no change ${changeId}`);
+    this.append({ type: 'ReviewExposure', changeId, ...command, actor });
+  }
+
+  /** The task's Change that is still open, if it has produced one. */
+  private openChange(task: TaskState): ChangeState | undefined {
+    return task.changeIds.map((id) => this.current.changes[id]).find((change) => change?.status === 'open');
+  }
+
+  // ── Steering ────────────────────────────────────────────────────────────
+
+  private requireLive(taskId: string, verb: string): AgentRunner {
+    const task = this.task(taskId);
+    const runner = this.runners.get(taskId);
+    const live = task.status === 'running' || task.status === 'awaiting_approval';
+    if (!live || !runner || !this.active.has(taskId)) {
+      throw new TaskError(409, `Cannot ${verb} a task that is ${task.status}: no agent is running`);
+    }
+    return runner;
+  }
+
+  /** Stop the running agent. Its work so far is kept and goes to review. */
+  async interrupt(taskId: string, actor: Actor): Promise<void> {
+    const runner = this.requireLive(taskId, 'interrupt');
+    if (this.interrupted.has(taskId)) throw new TaskError(409, 'This task is already being interrupted');
+    this.interrupted.set(taskId, actor);
+    this.append({ type: 'AgentInterrupted', taskId, actor });
+    this.settleApprovals(taskId, actor, 'The agent was interrupted.');
+    await runner.interrupt();
+  }
+
+  /** Deliver a message to the agent while it is working. */
+  async sendMessage(taskId: string, text: string, actor: Actor): Promise<void> {
+    const runner = this.requireLive(taskId, 'message');
+    try {
+      await runner.sendMessage(text);
+    } catch (error) {
+      throw new TaskError(409, `The message could not be delivered: ${errorMessage(error)}`);
+    }
+    this.append({ type: 'UserMessageSent', taskId, text, actor });
+  }
+
+  /** Record a person's answer to an approval request and let the agent continue. */
+  decideApproval(taskId: string, command: DecideApprovalCommand, actor: Actor): void {
+    const task = this.task(taskId);
+    if (!task.pendingApprovals.some((pending) => pending.requestId === command.requestId)) {
+      throw new TaskError(409, 'That approval request is not pending: it may already have been decided');
+    }
+    this.append({
+      type: 'ApprovalDecided',
+      taskId,
+      requestId: command.requestId,
+      decision: command.decision,
+      ...(command.note ? { note: command.note } : {}),
+      actor,
+    });
+    const who = actor.displayName;
+    this.release(command.requestId, {
+      allow: command.decision === 'allow',
+      reason: command.note ? `Denied by ${who}: ${command.note}` : `Denied by ${who}`,
+    });
+  }
+
+  /** Unblock the agent waiting on `requestId`, and resume the task once nothing else is pending. */
+  private release(requestId: string, answer: Authorization): void {
+    const waiter = this.waiting.get(requestId);
+    if (!waiter) return;
+    this.waiting.delete(requestId);
+    const task = this.task(waiter.taskId);
+    if (task.status === 'awaiting_approval' && task.pendingApprovals.length === 0) {
+      this.append({ type: 'TaskStatusChanged', taskId: task.id, status: 'running', actor: DAEMON });
+    }
+    waiter.resolve(answer);
+  }
+
+  /** Answer every pending request of a task with a denial, e.g. because its agent is being stopped. */
+  private settleApprovals(taskId: string, actor: Actor, note: string): void {
+    for (const pending of this.task(taskId).pendingApprovals) {
+      this.append({ type: 'ApprovalDecided', taskId, requestId: pending.requestId, decision: 'deny', note, actor });
+      const waiter = this.waiting.get(pending.requestId);
+      this.waiting.delete(pending.requestId);
+      waiter?.resolve({ allow: false, reason: note });
+    }
+  }
+
+  // ── Areas ───────────────────────────────────────────────────────────────
+
+  /** The repo's area map, read like the policy from the commit the task started from. */
+  private async areasFor(task: TaskState): Promise<AreaMap> {
+    const cached = this.areaMaps.get(task.id);
+    if (cached) return cached;
+    const areas = task.repoPath && task.baseCommit ? (await loadRepoConfigAt(task.repoPath, task.baseCommit)).areas : {};
+    this.areaMaps.set(task.id, areas);
+    return areas;
+  }
+
+  /** Every file the task branch changes against its base, with its area and content version. */
+  private async changesOf(task: TaskState, headCommit: string, areas: AreaMap): Promise<ChangeFile[]> {
+    if (!task.repoPath || !task.baseCommit) return [];
+    const [files, blobs] = await Promise.all([
+      changedFiles(task.repoPath, task.baseCommit, headCommit),
+      blobsAt(task.repoPath, headCommit),
+    ]);
+    return files.map((file) => ({
+      path: file.path,
+      area: areaFor(file.path, areas),
+      status: file.status,
+      additions: file.additions,
+      deletions: file.deletions,
+      blob: blobs.get(file.path) ?? null,
+    }));
+  }
+
+  // ── Policy ──────────────────────────────────────────────────────────────
+
+  /**
+   * The policy is read from the commit the task started from, not from the
+   * worktree, so an agent cannot widen its own permissions by editing it.
+   */
+  private async policyFor(task: TaskState): Promise<Policy> {
+    const cached = this.policies.get(task.id);
+    if (cached) return cached;
+    let policy = DEFAULT_POLICY;
+    if (task.repoPath && task.baseCommit) {
+      const file = await gitTry(task.repoPath, ['show', `${task.baseCommit}:${POLICY_PATH}`]);
+      if (file.code === 0) {
+        const parsed = parsePolicy(file.stdout);
+        policy = parsed.policy;
+        if (parsed.error) {
+          this.append({
+            type: 'CheckRan',
+            taskId: task.id,
+            phase: 'setup',
+            command: `read ${POLICY_PATH}`,
+            exitCode: 1,
+            durationMs: 0,
+            outputTail: `${parsed.error}\nThe default policy is in force instead.`,
+            actor: DAEMON,
+          });
+        }
+      }
+    }
+    this.policies.set(task.id, policy);
+    return policy;
+  }
+
+  /** Apply the policy to one attempted action: allow, refuse, or pause the task and ask a person. */
+  private async authorize(taskId: string, policy: Policy, action: AgentAction): Promise<Authorization> {
+    const verdict = evaluatePolicy(policy, action);
+    if (verdict.decision === 'allow') return { allow: true };
+
+    const detail = { action, rule: verdict.rule, ...(verdict.reason ? { reason: verdict.reason } : {}) };
+    if (verdict.decision === 'deny') {
+      this.append({ type: 'ActionDenied', taskId, ...detail, actor: DAEMON });
+      return { allow: false, reason: `Denied by policy${verdict.reason ? `: ${verdict.reason}` : ''}` };
+    }
+    if (this.discarding.has(taskId) || this.interrupted.has(taskId)) {
+      return { allow: false, reason: 'The task is being stopped.' };
+    }
+
+    const requestId = randomUUID();
+    const answer = new Promise<Authorization>((resolve) => {
+      this.waiting.set(requestId, { taskId, resolve });
+    });
+    this.append({ type: 'ApprovalRequested', taskId, requestId, ...detail, actor: AGENT });
+    if (this.task(taskId).status === 'running') {
+      this.append({ type: 'TaskStatusChanged', taskId, status: 'awaiting_approval', actor: DAEMON });
+    }
+    return answer;
   }
 
   // ── Runs ────────────────────────────────────────────────────────────────
@@ -236,6 +452,7 @@ export class TaskManager {
         });
       })
       .finally(() => {
+        this.interrupted.delete(taskId);
         if (this.active.get(taskId) === run) this.active.delete(taskId);
       });
     this.active.set(taskId, run);
@@ -330,15 +547,67 @@ export class TaskManager {
     let outcome = await this.streamTurn(taskId, runner, worktreePath, prompt + REPORT_INSTRUCTIONS);
     if (this.discarding.has(taskId)) return;
 
-    let report: Report | null = outcome.text === null ? null : parseReport(outcome.text);
-    if (!report && !outcome.error && outcome.text !== null) {
+    let report: AgentReport | null = outcome.text === null ? null : parseReport(outcome.text);
+    if (!report && !outcome.error && outcome.text !== null && !this.interrupted.has(taskId)) {
       // The report is required. Ask once more, in the same session, before giving up.
       outcome = await this.streamTurn(taskId, runner, worktreePath, REPORT_REMINDER);
       if (this.discarding.has(taskId)) return;
       report = outcome.text === null ? null : parseReport(outcome.text);
     }
 
-    const headCommit = await this.commitWork(worktreePath, task.title);
+    const areas = await this.areasFor(task);
+    let headCommit = await this.commitWork(worktreePath, task.title);
+    let files = await this.changesOf(task, headCommit, areas);
+
+    // Schema, dependency and config changes must come with a decision. If the
+    // report leaves one unexplained, ask once; whatever is still missing is
+    // shown to the reviewer as a gap rather than hidden.
+    const earlier = this.openChange(this.task(taskId))?.decisions ?? [];
+    const gaps = report ? decisionGaps(files, [...earlier, ...report.decisions]) : [];
+    if (report && gaps.length > 0 && !outcome.error && !this.interrupted.has(taskId)) {
+      const again = await this.streamTurn(taskId, runner, worktreePath, decisionsReminder(gaps));
+      if (this.discarding.has(taskId)) return;
+      report = (again.text === null ? null : parseReport(again.text)) ?? report;
+      if (again.error && !this.interrupted.has(taskId)) outcome = again;
+      headCommit = await this.commitWork(worktreePath, task.title);
+      files = await this.changesOf(task, headCommit, areas);
+    }
+
+    // The work now exists as a Change: a range of commits someone has to
+    // understand. Decisions and exposure are recorded against it, not the task.
+    let change = this.openChange(this.task(taskId));
+    if (!change && task.repoPath && task.baseCommit) {
+      const changeId = randomUUID();
+      this.append({
+        type: 'ChangeOpened',
+        changeId,
+        repo: task.repoPath,
+        baseSha: task.baseCommit,
+        headSha: headCommit,
+        origin: { kind: 'task', ref: taskId },
+        files,
+        actor: DAEMON,
+      });
+      change = this.current.changes[changeId];
+    } else if (change && change.headSha !== headCommit) {
+      this.append({ type: 'ChangeHeadMoved', changeId: change.id, baseSha: change.baseSha, headSha: headCommit, files, actor: DAEMON });
+    }
+
+    for (const decision of change ? (report?.decisions ?? []) : []) {
+      this.append({
+        type: 'DecisionMade',
+        changeId: change!.id,
+        decisionId: randomUUID(),
+        headSha: headCommit,
+        summary: decision.summary,
+        rationale: decision.rationale,
+        alternativesRejected: decision.alternativesRejected,
+        areas: [...new Set([...decision.files.map((file) => areaFor(file, areas)), ...decision.areas])],
+        files: decision.files,
+        actor: AGENT,
+      });
+    }
+
     // Re-run exactly what was run as the baseline, as recorded in the log: the
     // agent cannot drop a check by editing the config.
     const baseline = new Set<string>();
@@ -351,13 +620,22 @@ export class TaskManager {
     }
     if (this.discarding.has(taskId)) return;
 
-    this.append({ type: 'RunCompleted', taskId, report, headCommit, actor: DAEMON });
     this.append({
-      type: 'TaskStatusChanged',
+      type: 'RunCompleted',
       taskId,
-      ...(outcome.error ? { status: 'failed', reason: outcome.error } : { status: 'needs_review' }),
+      report: report && { summary: report.summary, assumptions: report.assumptions, uncertainties: report.uncertainties },
+      headCommit,
       actor: DAEMON,
     });
+    const interruptedBy = this.interrupted.get(taskId);
+    this.interrupted.delete(taskId);
+    // An interrupted run is not a failure: whatever it got done is there to review.
+    const next: { status: TaskStatus; reason?: string } = interruptedBy
+      ? { status: 'needs_review', reason: `Interrupted by ${interruptedBy.displayName}` }
+      : outcome.error
+        ? { status: 'failed', reason: outcome.error }
+        : { status: 'needs_review' };
+    this.append({ type: 'TaskStatusChanged', taskId, ...next, actor: DAEMON });
   }
 
   /** Run one turn and record everything the agent does as events. */
@@ -380,7 +658,16 @@ export class TaskManager {
 
     try {
       const resumeSessionId = this.task(taskId).sessionId ?? undefined;
-      for await (const event of runner.start(worktreePath, prompt, { resumeSessionId })) {
+      const policy = await this.policyFor(this.task(taskId));
+      const areas = await this.areasFor(this.task(taskId));
+      const authorize = (action: AgentAction) =>
+        this.authorize(taskId, policy, action.kind === 'file' ? { ...action, path: toRelative(action.path) } : action);
+      // A discard or interrupt may have arrived while the policy was loading,
+      // before there was an agent to stop. Honour it rather than start one.
+      if (this.discarding.has(taskId) || this.interrupted.has(taskId)) {
+        return { text: null, error: 'The task was stopped before the agent started' };
+      }
+      for await (const event of runner.start(worktreePath, prompt, { resumeSessionId, authorize })) {
         switch (event.type) {
           case 'session':
             if (this.task(taskId).sessionId !== event.sessionId) {
@@ -390,9 +677,11 @@ export class TaskManager {
           case 'message':
             this.append({ type: 'AgentOutput', taskId, stream: 'stdout', text: event.text, actor: AGENT });
             break;
-          case 'file_edit':
-            this.append({ type: 'FileEdited', taskId, path: toRelative(event.path), kind: event.kind, actor: AGENT });
+          case 'file_edit': {
+            const path = toRelative(event.path);
+            this.append({ type: 'FileEdited', taskId, path, kind: event.kind, area: areaFor(path, areas), actor: AGENT });
             break;
+          }
           case 'command':
             this.append({
               type: 'CommandRan',
@@ -494,6 +783,8 @@ export class TaskManager {
 
   private async removeWorktree(task: TaskState): Promise<void> {
     this.runners.delete(task.id);
+    this.policies.delete(task.id);
+    this.areaMaps.delete(task.id);
     const { repoPath, worktreePath, branch } = task;
     if (!repoPath || !worktreePath) return;
     await this.withRepoLock(repoPath, async () => {

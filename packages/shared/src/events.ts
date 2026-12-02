@@ -9,6 +9,8 @@ import { z } from 'zod';
 export const TaskStatusSchema = z.enum([
   'queued',
   'running',
+  /** Paused: the agent attempted an action the policy says a person must approve. */
+  'awaiting_approval',
   'needs_review',
   'done',
   'failed',
@@ -24,6 +26,95 @@ export const ReportSchema = z.object({
 });
 export type Report = z.infer<typeof ReportSchema>;
 
+/**
+ * A non-obvious choice the agent made. Required for any change to a public
+ * interface, schema, dependency or config; welcome for anything else a
+ * reviewer would otherwise have to reverse-engineer from the diff.
+ */
+export const DecisionSchema = z.object({
+  summary: z.string().trim().min(1),
+  rationale: z.string().trim().min(1),
+  alternativesRejected: z.array(z.string()).default([]),
+  /** Named system areas the decision bears on. The daemon adds the areas of `files`. */
+  areas: z.array(z.string()).default([]),
+  /** Repo-relative paths the decision is about. */
+  files: z.array(z.string()).default([]),
+});
+export type Decision = z.infer<typeof DecisionSchema>;
+
+/** What the agent writes at the end of a run: the report plus its decisions. */
+export const AgentReportSchema = ReportSchema.extend({
+  decisions: z.array(DecisionSchema).default([]),
+});
+export type AgentReport = z.infer<typeof AgentReportSchema>;
+
+/** One file a Change touches, at its current head. `blob` identifies the content, so a view can be tied to a version. */
+export const ChangeFileSchema = z.object({
+  path: z.string().min(1),
+  /** Named system area the path maps to, or "unmapped". */
+  area: z.string().min(1),
+  status: z.enum(['added', 'modified', 'deleted']),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  /** Git blob id of the file at the head; null when the change deletes it. */
+  blob: z.string().nullable(),
+});
+export type ChangeFile = z.infer<typeof ChangeFileSchema>;
+
+export const ChangeOriginSchema = z.object({
+  /** Only "task" is produced today. */
+  kind: z.enum(['task', 'pull_request']),
+  /** The task id, or the pull request's reference. */
+  ref: z.string().min(1),
+});
+export type ChangeOrigin = z.infer<typeof ChangeOriginSchema>;
+
+/**
+ * A range of commits that someone has to understand: what comprehension is
+ * tracked against. A task produces one or more Changes; other origins can
+ * produce them too.
+ */
+export const ChangeSchema = z.object({
+  repo: z.string().min(1),
+  baseSha: z.string().min(1),
+  headSha: z.string().min(1),
+  origin: ChangeOriginSchema,
+});
+export type Change = z.infer<typeof ChangeSchema>;
+
+export const ExposureKindSchema = z.enum(['file_diff', 'decision', 'summary']);
+export type ExposureKind = z.infer<typeof ExposureKindSchema>;
+
+export const FileViewStateSchema = z.enum([
+  /** The approver had this version's diff open in Proofdeck. */
+  'viewed',
+  /** Approved in Proofdeck without opening it. */
+  'not_viewed',
+  /** Approved somewhere Proofdeck cannot see: they may have read it there. */
+  'viewed_elsewhere_or_not_at_all',
+]);
+export type FileViewState = z.infer<typeof FileViewStateSchema>;
+
+/**
+ * What an approver had and had not looked at when they approved. Facts
+ * only: nothing is scored, and approval is never blocked on it.
+ */
+export const ApprovalDepthSchema = z.object({
+  summaryViewed: z.boolean(),
+  files: z.array(z.object({ path: z.string(), state: FileViewStateSchema })),
+  decisions: z.array(z.object({ decisionId: z.string(), viewed: z.boolean() })),
+});
+export type ApprovalDepth = z.infer<typeof ApprovalDepthSchema>;
+
+/** Something an agent attempts that policy can allow, ask about, or deny. */
+export const AgentActionSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('shell'), command: z.string() }),
+  /** `path` is relative to the worktree when inside it, absolute otherwise. */
+  z.object({ kind: z.literal('file'), path: z.string(), access: z.enum(['read', 'write']) }),
+  z.object({ kind: z.literal('network'), url: z.string() }),
+]);
+export type AgentAction = z.infer<typeof AgentActionSchema>;
+
 export const TestCountsSchema = z.object({
   passed: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
@@ -31,11 +122,33 @@ export const TestCountsSchema = z.object({
 export type TestCounts = z.infer<typeof TestCountsSchema>;
 
 /**
- * Who caused the event: `user:<name>`, `agent`, or `daemon`.
- * Optional because events written before it existed do not carry it.
+ * Who caused an event. `id` is stable and is what everything keys on;
+ * `displayName` is for people to read and may change. Human ids start with
+ * `user:`. There is no login: the daemon holds one local identity.
+ *
+ * Logs written before actors were structured hold a bare string (`agent`,
+ * `daemon`, `user:<name>`); those are read as the equivalent structure.
  */
-export const ActorSchema = z.string().min(1);
+const StructuredActorSchema = z.object({ id: z.string().min(1), displayName: z.string().min(1) });
+export const ActorSchema = z.preprocess((value) => {
+  if (typeof value !== 'string') return value;
+  if (value === 'agent') return AGENT_ACTOR;
+  if (value === 'daemon') return DAEMON_ACTOR;
+  return { id: value, displayName: value.replace(/^user:/, '') };
+}, StructuredActorSchema);
+export type Actor = z.infer<typeof StructuredActorSchema>;
+
+export const AGENT_ACTOR: Actor = { id: 'agent', displayName: 'Agent' };
+export const DAEMON_ACTOR: Actor = { id: 'daemon', displayName: 'Proofdeck' };
+export const isHuman = (actor: Actor | null | undefined): actor is Actor => !!actor && actor.id.startsWith('user:');
+
+/** Task events: about one unit of work inside Proofdeck. */
 const base = { taskId: z.string().min(1), actor: ActorSchema.optional() };
+/**
+ * Change events: about a range of commits someone has to understand,
+ * whatever produced it. Never keyed to a task.
+ */
+const changeBase = { changeId: z.string().min(1), actor: ActorSchema.optional() };
 const ran = {
   command: z.string().min(1),
   exitCode: z.number().int(),
@@ -93,6 +206,8 @@ export const FileEditedSchema = z.object({
   /** Relative to the worktree. */
   path: z.string().min(1),
   kind: z.enum(['create', 'modify', 'delete']),
+  /** Named system area the path maps to, or "unmapped". Absent only on events older than area mapping. */
+  area: z.string().optional(),
 });
 
 /** A command the agent chose to run. */
@@ -147,6 +262,110 @@ export const MergeFailedSchema = z.object({
   reason: z.string(),
 });
 
+/** The agent attempted an action the policy marks `ask`; the task is paused until someone decides. */
+export const ApprovalRequestedSchema = z.object({
+  type: z.literal('ApprovalRequested'),
+  ...base,
+  requestId: z.string().min(1),
+  action: AgentActionSchema,
+  /** The policy rule pattern that matched, or null when the policy default applied. */
+  rule: z.string().nullable(),
+  reason: z.string().optional(),
+});
+
+/** A person's answer to an ApprovalRequested. `actor` is who decided. */
+export const ApprovalDecidedSchema = z.object({
+  type: z.literal('ApprovalDecided'),
+  ...base,
+  requestId: z.string().min(1),
+  decision: z.enum(['allow', 'deny']),
+  note: z.string().optional(),
+});
+
+/** The policy refused an action outright; nobody was asked. */
+export const ActionDeniedSchema = z.object({
+  type: z.literal('ActionDenied'),
+  ...base,
+  action: AgentActionSchema,
+  rule: z.string().nullable(),
+  reason: z.string().optional(),
+});
+
+/** A person stopped the running agent. */
+export const AgentInterruptedSchema = z.object({ type: z.literal('AgentInterrupted'), ...base });
+
+/** A person sent the running agent a message mid-run. */
+export const UserMessageSentSchema = z.object({
+  type: z.literal('UserMessageSent'),
+  ...base,
+  text: z.string().trim().min(1),
+});
+
+/** A Change came into existence. `files` is what it touches at `headSha`, each tagged with its area. */
+export const ChangeOpenedSchema = z.object({
+  type: z.literal('ChangeOpened'),
+  ...changeBase,
+  ...ChangeSchema.shape,
+  files: z.array(ChangeFileSchema),
+});
+
+/** New commits: the Change has a new head (and possibly base), and so a new set of files. */
+export const ChangeHeadMovedSchema = z.object({
+  type: z.literal('ChangeHeadMoved'),
+  ...changeBase,
+  baseSha: z.string().min(1),
+  headSha: z.string().min(1),
+  files: z.array(ChangeFileSchema),
+});
+
+/** The Change's commits reached its target branch. */
+export const ChangeMergedSchema = z.object({
+  type: z.literal('ChangeMerged'),
+  ...changeBase,
+  mergeSha: z.string().nullable(),
+  into: z.string().optional(),
+});
+
+/** The Change ended without being merged. */
+export const ChangeClosedSchema = z.object({ type: z.literal('ChangeClosed'), ...changeBase });
+
+/** The author recorded a non-obvious choice behind the Change. */
+export const DecisionMadeSchema = z.object({
+  type: z.literal('DecisionMade'),
+  ...changeBase,
+  decisionId: z.string().min(1),
+  /** The head the decision was recorded at. */
+  headSha: z.string().min(1),
+  summary: z.string().min(1),
+  rationale: z.string().min(1),
+  alternativesRejected: z.array(z.string()),
+  areas: z.array(z.string()),
+  files: z.array(z.string()),
+});
+
+/**
+ * A person had part of a Change open: a file's diff, a decision, or the
+ * summary. `target` is the file path, the decision id, or "summary", and
+ * `headSha` is the head they were looking at. Records that it happened and
+ * for how long; it does not judge.
+ */
+export const ReviewExposureSchema = z.object({
+  type: z.literal('ReviewExposure'),
+  ...changeBase,
+  kind: ExposureKindSchema,
+  target: z.string().min(1),
+  headSha: z.string().min(1),
+  durationMs: z.number().nonnegative(),
+});
+
+/** Someone approved the Change at `headSha`; `depth` is what they had looked at by then. */
+export const ChangeApprovedSchema = z.object({
+  type: z.literal('ChangeApproved'),
+  ...changeBase,
+  headSha: z.string().min(1),
+  depth: ApprovalDepthSchema,
+});
+
 /** An event as a writer submits it: the log has not yet assigned seq or ts. */
 export const EventInputSchema = z.discriminatedUnion('type', [
   TaskCreatedSchema,
@@ -164,6 +383,18 @@ export const EventInputSchema = z.discriminatedUnion('type', [
   TaskDiscardedSchema,
   TaskMergedSchema,
   MergeFailedSchema,
+  ApprovalRequestedSchema,
+  ApprovalDecidedSchema,
+  ActionDeniedSchema,
+  AgentInterruptedSchema,
+  UserMessageSentSchema,
+  ChangeOpenedSchema,
+  ChangeHeadMovedSchema,
+  ChangeMergedSchema,
+  ChangeClosedSchema,
+  DecisionMadeSchema,
+  ReviewExposureSchema,
+  ChangeApprovedSchema,
 ]);
 export type EventInput = z.infer<typeof EventInputSchema>;
 
@@ -178,3 +409,8 @@ export const EventSchema = EventInputSchema.and(StoredFieldsSchema);
 export type Event = z.infer<typeof EventSchema>;
 export type EventType = Event['type'];
 export type EventOf<T extends EventType> = Extract<Event, { type: T }>;
+export type TaskEvent = Extract<Event, { taskId: string }>;
+export type ChangeEvent = Extract<Event, { changeId: string }>;
+
+/** The task or change an event is about. The log indexes events by this. */
+export const subjectOf = (event: EventInput): string => ('taskId' in event ? event.taskId : event.changeId);

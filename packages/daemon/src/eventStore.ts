@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { EventInputSchema, EventSchema, type Event, type EventInput } from '@proofdeck/shared';
+import { EventInputSchema, EventSchema, subjectOf, type Event, type EventInput } from '@proofdeck/shared';
 
 interface Row {
   seq: number;
@@ -48,7 +48,7 @@ export class EventStore {
   append(input: EventInput): Event {
     const body = EventInputSchema.parse(input);
     const ts = this.now().toISOString();
-    const { lastInsertRowid } = this.insert.run(body.taskId, body.type, ts, JSON.stringify(body));
+    const { lastInsertRowid } = this.insert.run(subjectOf(body), body.type, ts, JSON.stringify(body));
     const event: Event = { ...body, seq: Number(lastInsertRowid), ts };
     for (const listener of this.listeners) {
       try {
@@ -61,7 +61,10 @@ export class EventStore {
     return event;
   }
 
-  /** Events in seq order, optionally for one task and/or with seq > afterSeq. */
+  /**
+   * Events in seq order, optionally for one subject (a task id or a change id:
+   * the `task_id` column holds either) and/or with seq > afterSeq.
+   */
   read(taskId?: string, afterSeq = 0): Event[] {
     const rows = (
       taskId === undefined

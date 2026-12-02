@@ -2,6 +2,8 @@ import { request } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import {
+  AUDIT_PATH,
+  AuditPageSchema,
   CreateTaskResultSchema,
   EVENTS_PATH,
   FileDiffSchema,
@@ -9,11 +11,13 @@ import {
   ServerMessageSchema,
   TASKS_PATH,
   fold,
+  changePath,
   taskPath,
   type ServerMessage,
 } from '@proofdeck/shared';
 import { EventStore } from './eventStore';
 import { FakeRunner, type FakeScript } from './fakeRunner';
+import { Identity } from './identity';
 import { startServer, type DaemonServer } from './server';
 import { TaskManager } from './taskManager';
 import { makeRepo, report, waitFor, type TempRepo } from './testing';
@@ -22,6 +26,7 @@ let repo: TempRepo;
 let store: EventStore;
 let tasks: TaskManager;
 let server: DaemonServer;
+let identity: Identity;
 let script: FakeScript;
 const sockets: WebSocket[] = [];
 
@@ -34,7 +39,8 @@ beforeEach(async () => {
     { type: 'result', text: report({ summary: 'Doubled it.' }) },
   ];
   tasks = new TaskManager({ store, worktreeRoot: repo.worktreeRoot, createRunner: () => new FakeRunner(script) });
-  server = await startServer({ store, tasks });
+  identity = new Identity(null);
+  server = await startServer({ store, tasks, identity });
 });
 
 afterEach(async () => {
@@ -45,6 +51,7 @@ afterEach(async () => {
   repo.cleanup();
 });
 
+const changeOf = (taskId: string) => tasks.task(taskId).changeIds.at(-1)!;
 const url = (path: string) => `http://127.0.0.1:${server.port}${path}`;
 
 /** Opens the event stream and collects every message it receives. */
@@ -84,10 +91,10 @@ const append = (taskId: string) => store.append({ type: 'TaskCreated', taskId, t
 
 describe('HTTP commands', () => {
   it('creates a task, runs it, and records who asked', async () => {
-    const { taskId, seq } = await createTask('Double the total', { 'x-proofdeck-actor': 'matt' });
+    const { taskId, seq } = await createTask('Double the total');
     await tasks.idle();
 
-    expect(store.read(taskId)[0]).toMatchObject({ seq, type: 'TaskCreated', prompt: 'Double the total', actor: 'user:matt' });
+    expect(store.read(taskId)[0]).toMatchObject({ seq, type: 'TaskCreated', prompt: 'Double the total', actor: identity.current });
     expect(tasks.task(taskId).status).toBe('needs_review');
   });
 
@@ -111,18 +118,18 @@ describe('HTTP commands', () => {
     const { taskId } = await createTask();
     await tasks.idle();
 
-    const review = ReviewSchema.parse(await (await fetch(url(taskPath(taskId, 'review')))).json());
+    const review = ReviewSchema.parse(await (await fetch(url(changePath(changeOf(taskId), 'review')))).json());
     expect(review.report?.summary).toBe('Doubled it.');
     expect(review.files.map((file) => file.path)).toEqual(['src/cart.ts']);
     expect(review.evidence.commands).toMatchObject([{ command: 'pnpm test', exitCode: 0 }]);
 
     const diff = FileDiffSchema.parse(
-      await (await fetch(url(`${taskPath(taskId, 'diff')}?path=${encodeURIComponent('src/cart.ts')}`))).json(),
+      await (await fetch(url(`${changePath(changeOf(taskId), 'diff')}?path=${encodeURIComponent('src/cart.ts')}`))).json(),
     );
     expect(diff).toMatchObject({ original: 'export const total = 1;\n', modified: 'export const total = 2;\n' });
 
-    expect((await fetch(url(taskPath(taskId, 'diff')))).status).toBe(400);
-    expect((await fetch(url(taskPath('nope', 'review')))).status).toBe(404);
+    expect((await fetch(url(changePath(changeOf(taskId), 'diff')))).status).toBe(400);
+    expect((await fetch(url(changePath('nope', 'review')))).status).toBe(404);
   });
 
   it('approves: merges and reports conflicts as 409', async () => {
@@ -149,6 +156,48 @@ describe('HTTP commands', () => {
 
     expect((await post(taskPath(taskId, 'discard'))).status).toBe(200);
     expect(tasks.task(taskId).status).toBe('discarded');
+  });
+});
+
+describe('steering and audit over HTTP', () => {
+  it('pauses on an approval request, takes a decision, and records who made it', async () => {
+    script = [
+      { type: 'attempt', action: { kind: 'shell', command: 'npm publish' }, then: [{ type: 'command', command: 'npm publish' }] },
+      { type: 'result', text: report() },
+    ];
+    const { taskId } = await createTask('Publish');
+    await waitFor(() => tasks.task(taskId).status === 'awaiting_approval', 'approval request');
+    const { requestId } = tasks.task(taskId).pendingApprovals[0]!;
+
+    expect((await post(taskPath(taskId, 'decide'), { requestId, decision: 'maybe' })).status).toBe(400);
+    const decided = await post(taskPath(taskId, 'decide'), { requestId, decision: 'allow' });
+    expect(decided.status).toBe(200);
+    await tasks.idle();
+    expect(tasks.task(taskId).status).toBe('needs_review');
+    expect((await post(taskPath(taskId, 'decide'), { requestId, decision: 'allow' })).status).toBe(409);
+
+    const page = AuditPageSchema.parse(await (await fetch(url(`${AUDIT_PATH}?taskId=${taskId}&actor=${identity.current.id}&type=ApprovalDecided`))).json());
+    expect(page.events.map((event) => event.type)).toEqual(['ApprovalDecided']);
+    expect(page.actors).toContain(identity.current.id);
+    expect((await fetch(url(`${AUDIT_PATH}?limit=0`))).status).toBe(400);
+  });
+
+  it('messages and interrupts a running agent', async () => {
+    script = [{ type: 'wait', for: new Promise(() => {}) }, { type: 'result', text: report() }];
+    const { taskId } = await createTask('Long job');
+    await waitFor(() => tasks.task(taskId).sessionId !== null, 'agent start');
+
+    expect((await post(taskPath(taskId, 'message'), { text: '' })).status).toBe(400);
+    expect((await post(taskPath(taskId, 'message'), { text: 'Use the logger' })).status).toBe(200);
+    expect((await post(taskPath(taskId, 'interrupt'))).status).toBe(200);
+    await tasks.idle();
+
+    expect(store.read(taskId).filter((e) => e.type === 'UserMessageSent' || e.type === 'AgentInterrupted').map((e) => e.type)).toEqual([
+      'UserMessageSent',
+      'AgentInterrupted',
+    ]);
+    expect(tasks.task(taskId).status).toBe('needs_review');
+    expect((await post(taskPath(taskId, 'interrupt'))).status).toBe(409);
   });
 });
 

@@ -9,7 +9,7 @@ describe('parseReport', () => {
   const value = { summary: 'Fixed it.', assumptions: ['a'], uncertainties: ['u'] };
 
   it('reads the report block from the end of a message', () => {
-    expect(parseReport(`All done.\n\n${formatReport(value)}\n`)).toEqual(value);
+    expect(parseReport(`All done.\n\n${formatReport(value)}\n`)).toEqual({ ...value, decisions: [] });
   });
 
   it('takes the last valid block when there are several', () => {

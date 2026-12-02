@@ -9,6 +9,9 @@ export default defineConfig({
     // Same-origin in dev: the browser talks to Vite, Vite forwards to the daemon.
     proxy: {
       '/tasks': daemon,
+      '/audit': daemon,
+      '/changes': daemon,
+      '/identity': daemon,
       '/events': { target: daemon, ws: true },
     },
   },

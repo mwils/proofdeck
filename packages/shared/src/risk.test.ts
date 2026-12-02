@@ -35,7 +35,7 @@ describe('path patterns', () => {
     expect(labels(change(path))).toContain(label);
   });
 
-  it.each(['src/author.ts', 'src/tokenizer/lex.ts', 'docs/schema-overview.md', 'src/render.ts'])(
+  it.each(['src/author.ts', 'src/tokenizer/lex.ts', 'docs/schema-overview.md', 'src/render.ts', 'docs/sessions.md', 'assets/login.png'])(
     '%s matches no path rule',
     (path) => {
       expect(one(change(path)).reasons.filter((r) => r.factor === 'path')).toEqual([]);

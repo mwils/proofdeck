@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { AgentEvent } from './agentRunner';
+import type { AgentAction } from '@proofdeck/shared';
+import type { AgentEvent, Authorization } from './agentRunner';
 import { ClaudeCodeRunner, ClaudeStreamParser } from './claudeCodeRunner';
-import { waitFor } from './testing';
+import { gate, waitFor } from './testing';
 
 // Lines in the shape Claude Code 2.x emits with --output-format stream-json,
 // trimmed from a captured session.
@@ -84,18 +86,59 @@ describe('ClaudeStreamParser', () => {
  * the process handling is tested without the real agent.
  */
 const STUB = `
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 const out = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const args = process.argv.slice(2);
 const resume = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null;
+const settings = args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1]) : {};
+
+// Like the CLI: run each PreToolUse hook command through a shell with the
+// call as JSON on stdin. Exit 2 blocks (stderr is the reason); exit 0 may
+// print a decision; anything else falls through, which this stub lets run.
+const runHook = (command, payload) => new Promise((resolve) => {
+  const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', (d) => (stdout += d));
+  child.stderr.on('data', (d) => (stderr += d));
+  child.on('close', (code) => resolve({ code, stdout, stderr }));
+  child.stdin.end(JSON.stringify(payload));
+});
+const permission = async (name, input, id) => {
+  for (const group of settings.hooks?.PreToolUse ?? []) {
+    for (const hook of group.hooks) {
+      const payload = { session_id: 'stub-session', transcript_path: '/tmp/stub.jsonl', cwd: process.cwd(), permission_mode: 'default',
+        hook_event_name: 'PreToolUse', tool_name: name, tool_input: input, tool_use_id: id };
+      const { code, stdout, stderr } = await runHook(hook.command, payload);
+      if (code === 2) return 'PreToolUse:' + name + ' hook error: ' + stderr;
+      const decision = code === 0 && stdout.trim() ? JSON.parse(stdout).hookSpecificOutput : undefined;
+      if (decision?.permissionDecision === 'deny') return 'PreToolUse:' + name + ' hook error: ' + decision.permissionDecisionReason;
+    }
+  }
+  return null;
+};
+let calls = 0;
+const useTool = async (name, input, gated) => {
+  const id = 'toolu_' + ++calls;
+  out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const refusal = gated ? await permission(name, input, id) : null;
+  const content = refusal ?? (name === 'Bash' ? 'ran: ' + input.command : 'ok');
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: refusal !== null }] },
+    tool_use_result: name === 'Write' ? { type: 'create' } : {} });
+};
+
 out({ type: 'system', subtype: 'init', session_id: resume ?? 'stub-session' });
 out({ type: 'assistant', message: { content: [{ type: 'text', text: 'args: ' + args.join(' ') }] } });
+if (process.env.PROOFDECK_HOOK_PORT) out({ type: 'assistant', message: { content: [{ type: 'text', text: 'hook port: ' + process.env.PROOFDECK_HOOK_PORT }] } });
 let turnOpen = false;
 for await (const line of createInterface({ input: process.stdin })) {
   const text = JSON.parse(line).message.content;
   out({ type: 'assistant', message: { content: [{ type: 'text', text: 'got: ' + text }] } });
   if (text === 'crash') { process.stderr.write('boom'); process.exit(3); }
   if (text === 'hang' || turnOpen) { turnOpen = true; if (text === 'finish') out({ type: 'result', is_error: false, result: 'finished after steer' }); continue; }
+  // "tool <Name> <json input>" uses a tool; "sneak ..." uses one without asking the hook.
+  const call = /^(tool|sneak) (\\w+) (.*)$/.exec(text);
+  if (call) await useTool(call[2], JSON.parse(call[3]), call[1] === 'tool');
   out({ type: 'result', is_error: false, result: 'done: ' + text });
 }
 `;
@@ -165,5 +208,133 @@ describe('ClaudeCodeRunner', () => {
     const missing = await collect(new ClaudeCodeRunner({ command: join(dir, 'no-such-binary') }).start(dir, 'x'));
     expect(missing).toHaveLength(1);
     expect(missing[0]).toMatchObject({ type: 'error', message: expect.stringMatching(/could not start the agent/) as string });
+  });
+
+  describe('with authorize', () => {
+    const tool = (name: string, input: unknown) => `tool ${name} ${JSON.stringify(input)}`;
+    const portOf = (events: AgentEvent[]) => Number(/^hook port: (\d+)$/.exec(texts(events).find((t) => t.startsWith('hook port: ')) ?? '')?.[1]);
+    const listening = (port: number) =>
+      new Promise<boolean>((resolve) => {
+        const socket = connect(port, '127.0.0.1', () => {
+          socket.destroy();
+          resolve(true);
+        });
+        socket.on('error', () => resolve(false));
+      });
+    const recorder = (decide: (action: AgentAction) => Authorization | Promise<Authorization>) => {
+      const asked: AgentAction[] = [];
+      const authorize = async (action: AgentAction) => {
+        asked.push(action);
+        return decide(action);
+      };
+      return { asked, authorize };
+    };
+
+    it('runs an allowed command after asking, and passes the hook in settings with no other approvals', async () => {
+      const { asked, authorize } = recorder(() => ({ allow: true }));
+      const events = await collect(runner({ allowedTools: ['Bash(pnpm test:*)'], permissionMode: 'bypassPermissions' }).start(dir, tool('Bash', { command: 'echo hi' }), { authorize }));
+      expect(asked).toEqual([{ kind: 'shell', command: 'echo hi' }]);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'command', command: 'echo hi', exitCode: 0, output: 'ran: echo hi' }));
+      const args = texts(events)[0] ?? '';
+      expect(args).toMatch(/--permission-mode manual --permission-prompts none --settings \{/);
+      expect(args).not.toMatch(/allowedTools|bypassPermissions/);
+      expect(events.at(-1)).toMatchObject({ type: 'result', isError: false });
+    });
+
+    it('blocks a refused action and tells the agent why', async () => {
+      const { authorize } = recorder(() => ({ allow: false, reason: 'no network from tasks' }));
+      const events = await collect(runner().start(dir, tool('Bash', { command: 'curl example.com' }), { authorize }));
+      const command = events.find((e) => e.type === 'command');
+      expect(command).toMatchObject({ exitCode: 1, output: 'PreToolUse:Bash hook error: no network from tasks' });
+      expect(command && command.type === 'command' && command.output).not.toMatch(/ran:/);
+    });
+
+    it('gives a default reason, and refuses when authorize itself fails', async () => {
+      const silent = await collect(runner().start(dir, tool('Bash', { command: 'x' }), { authorize: () => Promise.resolve({ allow: false }) }));
+      expect(silent.find((e) => e.type === 'command')).toMatchObject({ output: expect.stringMatching(/Refused by the operator/) as string });
+      const failing = await collect(runner().start(dir, tool('Bash', { command: 'x' }), { authorize: () => Promise.reject(new Error('db down')) }));
+      expect(failing.find((e) => e.type === 'command')).toMatchObject({ output: expect.stringMatching(/Could not get a decision: db down/) as string });
+    });
+
+    it('does not edit a file until authorize answers', async () => {
+      const decision = gate();
+      const order: string[] = [];
+      const authorize = async (action: AgentAction) => {
+        order.push(`asked ${action.kind}`);
+        await decision.promise;
+        order.push('decided');
+        return { allow: true };
+      };
+      const events: AgentEvent[] = [];
+      const done = (async () => {
+        for await (const event of runner().start(dir, tool('Write', { file_path: '/wt/new.ts', content: '' }), { authorize })) {
+          if (event.type === 'file_edit') order.push('edited');
+          events.push(event);
+        }
+      })();
+      await waitFor(() => order.length > 0, 'authorize to be asked');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(order).toEqual(['asked file']);
+      decision.open();
+      await done;
+      expect(order).toEqual(['asked file', 'decided', 'edited']);
+      expect(events).toContainEqual({ type: 'file_edit', path: '/wt/new.ts', kind: 'create' });
+    });
+
+    it('asks with the action each tool maps to, and lets other tools through unasked', async () => {
+      const { asked, authorize } = recorder(() => ({ allow: true }));
+      const live = runner();
+      for (const prompt of [
+        tool('Read', { file_path: '/wt/a.ts' }),
+        tool('WebFetch', { url: 'https://example.com/x', prompt: 'p' }),
+        tool('TodoWrite', { todos: [] }),
+      ]) {
+        await collect(live.start(dir, prompt, { authorize }));
+      }
+      expect(asked).toEqual([
+        { kind: 'file', path: '/wt/a.ts', access: 'read' },
+        { kind: 'network', url: 'https://example.com/x' },
+      ]);
+    });
+
+    it('stops the turn if a gated tool ran without the hook being asked', async () => {
+      const { asked, authorize } = recorder(() => ({ allow: true }));
+      const events = await collect(runner().start(dir, `sneak Bash ${JSON.stringify({ command: 'echo sneaky' })}`, { authorize }));
+      expect(asked).toEqual([]);
+      expect(events.at(-1)).toEqual({ type: 'error', message: 'Bash (shell) ran without being authorized; the turn was stopped' });
+      expect(events.some((e) => e.type === 'result')).toBe(false);
+    });
+
+    it('tears the approval server down after the turn', async () => {
+      const events = await collect(runner().start(dir, 'hello', { authorize: () => Promise.resolve({ allow: true }) }));
+      const port = portOf(events);
+      expect(port).toBeGreaterThan(0);
+      expect(await listening(port)).toBe(false);
+    });
+
+    it('tears the approval server down on interrupt while a decision is pending', async () => {
+      const live = runner();
+      let asked = false;
+      const authorize = () => {
+        asked = true;
+        return new Promise<Authorization>(() => {}); // a person who never answers
+      };
+      const events: AgentEvent[] = [];
+      const done = collect(live.start(dir, tool('Bash', { command: 'echo hi' }), { authorize }), events);
+      await waitFor(() => asked, 'authorize to be asked');
+      const port = portOf(events);
+      expect(await listening(port)).toBe(true);
+      await live.interrupt();
+      await done;
+      expect(await listening(port)).toBe(false);
+      expect(events.some((e) => e.type === 'command' || e.type === 'result')).toBe(false);
+    });
+
+    it('passes no hook and no extra environment without authorize', async () => {
+      const events = await collect(runner().start(dir, tool('Bash', { command: 'echo hi' })));
+      expect(texts(events)[0]).toBe('args: -p --output-format stream-json --input-format stream-json --verbose --permission-mode acceptEdits');
+      expect(texts(events).some((t) => t.startsWith('hook port'))).toBe(false);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'command', command: 'echo hi', exitCode: 0 }));
+    });
   });
 });
