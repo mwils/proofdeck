@@ -1,6 +1,6 @@
-import type { TaskStatus } from '@proofdeck/shared';
+import type { TaskState, TaskStatus } from '@proofdeck/shared';
 
-export const STATUS_LABEL: Record<TaskStatus, string> = {
+const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Queued',
   running: 'Running',
   awaiting_approval: 'Needs approval',
@@ -9,6 +9,12 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
   failed: 'Failed',
   discarded: 'Discarded',
 };
+
+/** The status to show for a task. An approved task whose merge is still under way reads as merging, not as waiting for review. */
+export function taskStatus(task: Pick<TaskState, 'status' | 'merging'>): { className: string; label: string } {
+  if (task.merging) return { className: 'merging', label: 'Merging' };
+  return { className: task.status, label: STATUS_LABEL[task.status] };
+}
 
 export function duration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;

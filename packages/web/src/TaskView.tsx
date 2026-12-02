@@ -1,7 +1,7 @@
 import type { Actor, ChangeState, TaskState } from '@proofdeck/shared';
 import { api } from './api';
 import { ChangeReview, useExposureTracker } from './ChangeReview';
-import { STATUS_LABEL, plural } from './format';
+import { plural, taskStatus } from './format';
 import { ReviewActions } from './review/ReviewActions';
 import { Approvals, LiveRun } from './steering/Steering';
 
@@ -9,6 +9,7 @@ export function TaskView({ task, changes, me }: { task: TaskState; changes: Reco
   // A task's review is the review of the Change it produced. Before its first run completes there is none.
   const change = task.changeIds.map((id) => changes[id]).findLast((candidate) => candidate !== undefined);
   const exposure = useExposureTracker(change?.id);
+  const status = taskStatus(task);
   const working = task.status === 'running' || task.status === 'queued' || task.status === 'awaiting_approval';
 
   return (
@@ -16,7 +17,7 @@ export function TaskView({ task, changes, me }: { task: TaskState; changes: Reco
       <header className="task-header">
         <div className="task-title">
           <h1>{task.title}</h1>
-          <span className={`status ${task.status}`}>{STATUS_LABEL[task.status]}</span>
+          <span className={`status ${status.className}`}>{status.label}</span>
           {task.autonomy === 'auto' && (
             <span className="status auto" title="The agent's own safety check decides on actions the policy does not list">
               Auto mode
@@ -47,6 +48,11 @@ export function TaskView({ task, changes, me }: { task: TaskState; changes: Reco
         <p className="note warn" role="alert">
           This run failed: {task.statusReason ?? 'no reason recorded'}. Any work it did is still on the branch. Request
           changes to continue in the same session, or discard.
+        </p>
+      )}
+      {task.merging && (
+        <p className="note info" role="status">
+          Approved. Merging into <code>{task.baseBranch}</code>…
         </p>
       )}
       {task.mergeError && (

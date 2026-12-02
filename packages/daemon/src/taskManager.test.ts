@@ -432,7 +432,8 @@ describe('approve', () => {
     expect(repo.git('status', '--porcelain')).toBe('?? scratch.txt');
     expect(existsSync(before.worktreePath!)).toBe(false);
     expect(repo.git('branch', '--list', before.branch!)).toBe('');
-    expect(types(taskId).slice(-4)).toEqual(['ReviewApproved', 'TaskMerged', 'WorktreeRemoved', 'TaskStatusChanged']);
+    // Merged is reported as soon as the merge lands, ahead of the slower worktree removal.
+    expect(types(taskId).slice(-4)).toEqual(['ReviewApproved', 'TaskMerged', 'TaskStatusChanged', 'WorktreeRemoved']);
     expect(ofType(taskId, 'ReviewApproved')[0]!.actor).toEqual(USER);
   });
 
@@ -457,6 +458,40 @@ describe('approve', () => {
     expect(readFileSync(join(repo.path, 'src/cart.ts'), 'utf8')).toBe('export const total = 1;\n');
   });
 
+  it('shows as merging from the moment it is approved, and as merged before the worktree is cleaned up', async () => {
+    const taskId = await finished();
+    const before = store.read().length;
+
+    const approving = tasks.approve(taskId, USER);
+    // Recorded before any git work, so the UI can change at once.
+    expect(tasks.task(taskId)).toMatchObject({ status: 'needs_review', merging: true });
+    // A second click, or another action, while the merge is under way is refused.
+    await expect(tasks.approve(taskId, USER)).rejects.toThrow(/already being merged/);
+    expect(() => tasks.requestChanges(taskId, 'x', USER)).toThrow(/being merged/);
+    await expect(tasks.discard(taskId, USER)).rejects.toThrow(/being merged/);
+    await approving;
+
+    // What a client folding the stream shows after each event of the approval.
+    const log = store.read();
+    const seen = log.slice(before).flatMap((event, index) => {
+      if (!('taskId' in event) || event.taskId !== taskId) return [];
+      const task = fold(log.slice(0, before + index + 1)).tasks[taskId]!;
+      return [`${event.type}: ${task.merging ? 'merging' : task.status}`];
+    });
+    expect(seen).toEqual(['ReviewApproved: merging', 'TaskMerged: needs_review', 'TaskStatusChanged: done', 'WorktreeRemoved: done']);
+    expect(ofType(taskId, 'ReviewApproved')).toHaveLength(1);
+  });
+
+  it('says so when the daemon restarted part-way through a merge', async () => {
+    const taskId = await finished();
+    store.append({ type: 'ReviewApproved', taskId, actor: USER });
+
+    const restarted = manager();
+    restarted.recover();
+    expect(restarted.task(taskId)).toMatchObject({ status: 'needs_review', merging: false, mergeError: expect.stringMatching(/restarted during the merge/) as string });
+    await restarted.shutdown();
+  });
+
   it('records a failed merge and changes nothing when there is a conflict', async () => {
     const taskId = await finished();
     repo.write('src/cart.ts', 'export const total = 99;\n');
@@ -465,7 +500,7 @@ describe('approve', () => {
     await expect(tasks.approve(taskId, USER)).rejects.toThrow(/Merge conflicts with main in: src\/cart.ts/);
 
     const task = tasks.task(taskId);
-    expect(task.status).toBe('needs_review');
+    expect(task).toMatchObject({ status: 'needs_review', merging: false });
     expect(task.mergeError).toMatch(/src\/cart.ts/);
     expect(types(taskId).slice(-2)).toEqual(['ReviewApproved', 'MergeFailed']);
     expect(repo.git('rev-parse', 'main')).toBe(moved);

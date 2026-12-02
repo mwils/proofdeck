@@ -294,6 +294,14 @@ describe('ReviewActions', () => {
     expect(api.approve).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the merge as under way once the approval is recorded, and offers nothing else meanwhile', () => {
+    render(<ReviewActions task={task({ merging: true })} api={fakeApi()} />);
+    expect(screen.getByRole('button', { name: 'Merging…' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Request changes' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Discard' })).toHaveProperty('disabled', true);
+    expect(screen.queryByText(/Approve becomes available/)).toBeNull();
+  });
+
   it('reports what is on screen before approving, so the approval can record it as seen', async () => {
     const api = fakeApi();
     const { tracker, sent, advance } = tracking();
