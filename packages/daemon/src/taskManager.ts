@@ -173,7 +173,11 @@ export class TaskManager {
 
   // ── Commands ────────────────────────────────────────────────────────────
 
-  async createTask(command: CreateTaskCommand, actor: Actor): Promise<CreateTaskResult> {
+  /**
+   * `extra.forApp` marks the task as a build of that app. It is not part of
+   * the HTTP command: only the daemon's own app builds set it.
+   */
+  async createTask(command: CreateTaskCommand, actor: Actor, extra: { forApp?: string } = {}): Promise<CreateTaskResult> {
     const isDirectory = await stat(command.repoPath).then(
       (info) => info.isDirectory(),
       () => false,
@@ -201,6 +205,7 @@ export class TaskManager {
       prompt: command.prompt,
       repoPath,
       ...(command.autonomy === 'auto' ? { autonomy: 'auto' as const } : {}),
+      ...(extra.forApp ? { forApp: extra.forApp } : {}),
       actor,
     });
     this.launch(taskId, () => this.firstRun(taskId, repoPath, baseBranch, title, command.prompt));

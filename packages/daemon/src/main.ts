@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CreateRunner } from './agentRunner';
 import { AppManager } from './appManager';
+import { AppWorkspaces } from './appWorkspace';
 import { BundleStore } from './bundleStore';
 import { ClaudeCodeRunner } from './claudeCodeRunner';
 import { GitHubConnector, Poller, resolveGitHubToken } from './connectors';
@@ -46,7 +47,13 @@ const store = new EventStore(dbPath);
 const tasks = new TaskManager({ store, createRunner, worktreeRoot: join(home, 'worktrees') });
 tasks.recover();
 const bundles = new BundleStore(dbPath);
-const apps = new AppManager({ store, bundles, state: () => tasks.state });
+const apps = new AppManager({
+  store,
+  bundles,
+  state: () => tasks.state,
+  builds: { tasks, workspaces: new AppWorkspaces(join(home, 'apps'), bundles) },
+});
+apps.recover();
 const identity = new Identity(join(home, 'identity.json'));
 const configPath = join(home, 'config.json');
 const config = loadDaemonConfig(configPath);
@@ -104,7 +111,7 @@ async function startGitHub(): Promise<() => Promise<void>> {
 const stopGitHub = await startGitHub();
 
 const shutdown = () => {
-  Promise.allSettled([server.close(), tasks.shutdown(), stopGitHub()])
+  Promise.allSettled([server.close(), tasks.shutdown(), apps.shutdown(), stopGitHub()])
     .then(() => {
       bundles.close();
       store.close();

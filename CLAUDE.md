@@ -72,8 +72,23 @@ Generated mini-apps: small static web apps that run beside proofdeck.
   navigates, the port is closed and never replaced.
 - Repository files are read from git at a ref, and only from repositories
   proofdeck has run a task in.
-- Apps install with `pnpm --filter @proofdeck/daemon app:install <dir>`.
-  `examples/apps/` holds samples.
+- An app is built by an agent task: `POST /apps/build` (or `/apps/:id/refine`)
+  creates an ordinary task, marked `forApp` on its TaskCreated, whose repoPath
+  is the app's workspace (`$PROOFDECK_HOME/apps/<appId>`, a git repo on
+  `main`). It is reviewed like any task; approving merges into the
+  workspace, and the merged files are published as a new version. A build
+  that is not a publishable app is refused at approval, before the merge.
+- A workspace is not the record. Before every build it is brought back in
+  step with the app's active version, so building after a rollback starts
+  from the version that runs. Its `CLAUDE.md` (`daemon/src/appGuide.ts`) and
+  `proofdeck-app.d.ts` (copied from `shared/src/appSdkTypes.ts`) are written
+  by proofdeck and never published. appSdkTypes.test.ts fails if the real
+  State drifts from what that file promises the agent.
+- One open build per app at a time; follow-ups to it go through request
+  changes.
+- Apps can also be installed from a folder with
+  `pnpm --filter @proofdeck/daemon app:install <dir>`. `examples/apps/` holds
+  samples.
 
 ## Commands
 
@@ -102,3 +117,4 @@ Generated mini-apps: small static web apps that run beside proofdeck.
 - `config.json`: watched GitHub repos, poll interval, and the mapping from
   actor id to GitHub login (see `packages/daemon/src/daemonConfig.ts`).
 - `worktrees/`: one per task. `mirrors/`: one bare repository per watched repo.
+- `apps/`: one git workspace per app, where its builds run.

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fold, type Event } from '@proofdeck/shared';
+import { appBuilds, fold, type Event } from '@proofdeck/shared';
 import { AppView, type AppActions } from './AppView';
 import { AppsView } from './AppsView';
 
@@ -38,6 +38,7 @@ function actions(): AppActions {
     renameApp: vi.fn(() => Promise.resolve(ok)),
     archiveApp: vi.fn(() => Promise.resolve(ok)),
     restoreApp: vi.fn(() => Promise.resolve(ok)),
+    refineApp: vi.fn(() => Promise.resolve({ taskId: 't9' })),
     review: vi.fn(),
     diff: vi.fn(),
     readRepoFile: vi.fn(),
@@ -93,7 +94,53 @@ describe('AppView', () => {
   });
 });
 
+describe('AppView builds', () => {
+  const built = fold([
+    { seq: 1, ts, type: 'AppCreated', appId: 'b', name: 'Board', prompt: 'A board' },
+    { seq: 2, ts, type: 'TaskCreated', taskId: 't1', title: 'A board', repoPath: '/ws/b', forApp: 'b' },
+    { seq: 3, ts, type: 'TaskStatusChanged', taskId: 't1', status: 'needs_review' },
+  ]);
+
+  it('points at the build in flight instead of offering another', () => {
+    view({ app: built.apps.b!, builds: appBuilds(built, 'b') });
+    expect(screen.getByRole('status').textContent).toContain('A board: review it, then approve to publish');
+    // In the status line and in the history.
+    expect(screen.getAllByRole('link', { name: 'A board' }).map((link) => link.getAttribute('href'))).toEqual(['#/task/t1', '#/task/t1']);
+    expect(screen.queryByLabelText(/Ask for a/)).toBeNull();
+    expect(screen.getByText('The app runs here once its first build is approved.')).toBeTruthy();
+  });
+
+  it('asks for a change, starting from the active version, once no build is open', async () => {
+    const act = actions();
+    view({ actions: act, builds: [] });
+    const box = screen.getByLabelText('Ask for a change');
+    expect(box.getAttribute('placeholder')).toBe('Starts from v2');
+    fireEvent.change(box, { target: { value: 'Group by area' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Build' }));
+    await waitFor(() => expect(act.refineApp).toHaveBeenCalledWith('app1', { prompt: 'Group by area' }));
+  });
+
+  it('says when an approved build could not be published', () => {
+    const failed = fold([{ seq: 4, ts, type: 'AppPublishFailed', appId: 'b', buildTaskId: 't1', reason: 'No index.html' }], built);
+    view({ app: failed.apps.b!, builds: [] });
+    expect(screen.getByRole('alert').textContent).toContain('An approved build could not be published: No index.html');
+  });
+});
+
 describe('AppsView', () => {
+  it('starts a build from a prompt and goes to the new app', async () => {
+    const buildApp = vi.fn(() => Promise.resolve({ appId: 'new', taskId: 't1' }));
+    const onBuilt = vi.fn();
+    render(<AppsView apps={{}} buildApp={buildApp} onBuilt={onBuilt} />);
+    const build = screen.getByRole('button', { name: 'Build it' });
+    expect(build).toHaveProperty('disabled', true);
+    fireEvent.change(screen.getByLabelText('Ask for an app'), { target: { value: 'A board of my PRs' } });
+    fireEvent.click(screen.getByLabelText('Auto mode'));
+    fireEvent.click(build);
+    await waitFor(() => expect(onBuilt).toHaveBeenCalledWith('new'));
+    expect(buildApp).toHaveBeenCalledWith({ prompt: 'A board of my PRs', autonomy: 'auto' });
+  });
+
   it('lists apps, with archived ones apart', () => {
     render(<AppsView apps={state.apps} />);
     expect(screen.getByRole('list', { name: 'Apps' }).textContent).toContain('Triage board');

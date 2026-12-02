@@ -26,7 +26,10 @@ const parseQuery = (qs: string): Record<string, string> =>
  * typecheck, and the completeness test below fails at runtime too.
  */
 const cases: { [T in EventType]: [EventOf<T>, string][] } = {
-  TaskCreated: [[{ ...stored, type: 'TaskCreated', title: 'Fix login' }, 'Created task "Fix login"']],
+  TaskCreated: [
+    [{ ...stored, type: 'TaskCreated', title: 'Fix login' }, 'Created task "Fix login"'],
+    [{ ...stored, type: 'TaskCreated', title: 'A board', forApp: 'a1' }, 'Created an app build "A board"'],
+  ],
   TaskStatusChanged: [
     [
       { ...stored, type: 'TaskStatusChanged', status: 'needs_review', reason: 'Run finished' },
@@ -173,6 +176,9 @@ const cases: { [T in EventType]: [EventOf<T>, string][] } = {
       { ...app, type: 'AppVersionPublished', version: 1, bundleHash: hash, entry: 'index.html', files: ['index.html'], builtBy: { taskId: 't1' } },
       'Published version 1 of the app (1 file, built by a task)',
     ],
+  ],
+  AppPublishFailed: [
+    [{ ...app, type: 'AppPublishFailed', buildTaskId: 't1', reason: 'No index.html' }, 'Could not publish the approved build: No index.html'],
   ],
   AppVersionActivated: [[{ ...app, type: 'AppVersionActivated', version: 1 }, 'Switched the app to version 1']],
   AppRenamed: [[{ ...app, type: 'AppRenamed', name: 'Board' }, 'Renamed the app to "Board"']],

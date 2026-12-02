@@ -28,6 +28,7 @@ describe('fold', () => {
       prompt: 'Fix the login bug',
       repoPath: '/repo',
       autonomy: 'ask',
+      forApp: null,
       status: 'needs_review',
       statusReason: null,
       createdAt: ts,

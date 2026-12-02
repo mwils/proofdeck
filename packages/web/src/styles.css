@@ -1033,3 +1033,76 @@ a.button.primary {
   border-radius: 8px;
   background: var(--bg);
 }
+
+.build-form {
+  margin: 1rem 0 1.5rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.build-form > label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.4rem;
+}
+
+.build-form textarea {
+  width: 100%;
+}
+
+.build-form-row,
+.refine-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.6rem 0 0.4rem;
+}
+
+.build-form-row input:not([type='checkbox']) {
+  flex: 1;
+  min-width: 10rem;
+  padding: 0.4rem 0.5rem;
+}
+
+.app-builds {
+  margin-bottom: 0.75rem;
+}
+
+.refine-form label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.refine-row {
+  margin-top: 0.25rem;
+}
+
+.refine-row input {
+  flex: 1;
+  padding: 0.4rem 0.5rem;
+}
+
+.build-history {
+  font-size: 0.85rem;
+}
+
+.build-history summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.build-history ul {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}
+
+.build-form-row .check {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+}

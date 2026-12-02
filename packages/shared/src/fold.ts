@@ -32,6 +32,8 @@ export interface TaskState {
   repoPath: string | null;
   /** `auto`: actions no policy rule lists are left to the agent's own safety check instead of a person. */
   autonomy: Autonomy;
+  /** The app this task builds, if it is an app build. */
+  forApp: string | null;
   status: TaskStatus;
   statusReason: string | null;
   createdAt: string;
@@ -166,6 +168,8 @@ export interface AppState {
   versions: AppVersionRecord[];
   /** The version that runs; null until one is published. */
   activeVersion: number | null;
+  /** The last approved build that could not be published, until a version is published after it. */
+  publishFailure: { taskId: string; reason: string } | null;
   archived: boolean;
 }
 
@@ -192,6 +196,7 @@ function created(event: Extract<Event, { type: 'TaskCreated' }>): TaskState {
     prompt: event.prompt ?? event.title,
     repoPath: event.repoPath ?? null,
     autonomy: event.autonomy ?? 'ask',
+    forApp: event.forApp ?? null,
     status: 'queued',
     statusReason: null,
     createdAt: event.ts,
@@ -417,7 +422,10 @@ function changeApp(app: AppState, event: AppEvent): Partial<AppState> {
           },
         ],
         activeVersion: event.version,
+        publishFailure: null,
       };
+    case 'AppPublishFailed':
+      return { publishFailure: { taskId: event.buildTaskId, reason: event.reason } };
     case 'AppVersionActivated':
       return app.versions.some((v) => v.version === event.version) ? { activeVersion: event.version } : {};
     case 'AppRenamed':
@@ -439,6 +447,7 @@ function createdApp(event: Extract<Event, { type: 'AppCreated' }>): AppState {
     lastSeq: event.seq,
     versions: [],
     activeVersion: null,
+    publishFailure: null,
     archived: false,
   };
 }

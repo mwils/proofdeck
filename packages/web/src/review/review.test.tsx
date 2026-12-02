@@ -294,6 +294,13 @@ describe('ReviewActions', () => {
     expect(api.approve).toHaveBeenCalledTimes(1);
   });
 
+  it('says approving an app build publishes it', () => {
+    const { rerender } = render(<ReviewActions task={task({ forApp: 'a1' })} api={fakeApi()} />);
+    expect(screen.getByRole('button', { name: 'Approve and publish' })).toBeTruthy();
+    rerender(<ReviewActions task={task({ forApp: 'a1', merging: true })} api={fakeApi()} />);
+    expect(screen.getByRole('button', { name: 'Publishing…' })).toHaveProperty('disabled', true);
+  });
+
   it('shows the merge as under way once the approval is recorded, and offers nothing else meanwhile', () => {
     render(<ReviewActions task={task({ merging: true })} api={fakeApi()} />);
     expect(screen.getByRole('button', { name: 'Merging…' })).toHaveProperty('disabled', true);

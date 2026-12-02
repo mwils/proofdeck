@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AutonomySchema } from './events';
 import type { State } from './fold';
 
 /*
@@ -8,6 +9,8 @@ import type { State } from './fold';
  * HTTP surface of the daemon:
  *
  *   POST /apps                          CreateAppCommand          -> CreateAppResult
+ *   POST /apps/build                    BuildAppCommand           -> BuildAppResult
+ *   POST /apps/:id/refine               RefineAppCommand          -> RefineAppResult
  *   POST /apps/:id/versions             PublishAppVersionCommand  -> PublishAppVersionResult
  *   POST /apps/:id/activate             ActivateAppVersionCommand -> ActionResult
  *   POST /apps/:id/rename               RenameAppCommand          -> ActionResult
@@ -21,10 +24,12 @@ import type { State } from './fold';
  */
 
 export const APPS_PATH = '/apps';
+/** Ask an agent to build a new app. The build is an ordinary task in the app's workspace. */
+export const APPS_BUILD_PATH = '/apps/build';
 export const APP_SDK_PATH = '/apps/sdk.js';
 export const REPO_FILE_PATH = '/repos/file';
 
-export type AppAction = 'versions' | 'activate' | 'rename' | 'archive' | 'restore';
+export type AppAction = 'versions' | 'refine' | 'activate' | 'rename' | 'archive' | 'restore';
 export const appPath = (appId: string, action: AppAction) => `${APPS_PATH}/${encodeURIComponent(appId)}/${action}`;
 /** Where a file of one version of an app is served. The empty path is the version's root. */
 export const appFileUrl = (appId: string, version: number, path = '') =>
@@ -72,6 +77,34 @@ export type PublishAppVersionCommand = z.input<typeof PublishAppVersionCommandSc
 
 export const PublishAppVersionResultSchema = z.object({ version: z.number().int().positive() });
 
+const buildPrompt = z.string().trim().min(1).max(20_000);
+
+export const BuildAppCommandSchema = z.object({
+  /** What the app should do. */
+  prompt: buildPrompt,
+  /** Defaults to the first line of the prompt. */
+  name: z.string().trim().min(1).max(100).optional(),
+  autonomy: AutonomySchema.optional(),
+});
+export type BuildAppCommand = z.infer<typeof BuildAppCommandSchema>;
+export const BuildAppResultSchema = z.object({ appId: z.string().min(1), taskId: z.string().min(1) });
+export type BuildAppResult = z.infer<typeof BuildAppResultSchema>;
+
+/** Change an app: a new build task that starts from the app's active version. */
+export const RefineAppCommandSchema = z.object({ prompt: buildPrompt, autonomy: AutonomySchema.optional() });
+export type RefineAppCommand = z.infer<typeof RefineAppCommandSchema>;
+export const RefineAppResultSchema = z.object({ taskId: z.string().min(1) });
+
+/** An app's build tasks, oldest first. */
+export const appBuilds = (state: State, appId: string) =>
+  Object.values(state.tasks)
+    .filter((task) => task.forApp === appId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+/** The build still in flight for an app, if any: one that is neither merged nor discarded. */
+export const openAppBuild = (state: State, appId: string) =>
+  appBuilds(state, appId).find((task) => task.status !== 'done' && task.status !== 'discarded');
+
 export const ActivateAppVersionCommandSchema = z.object({ version: z.number().int().positive() });
 export const RenameAppCommandSchema = z.object({ name: z.string().trim().min(1).max(100) });
 
@@ -101,7 +134,8 @@ export type RepoFile = z.infer<typeof RepoFileSchema>;
 export function knownRepos(state: State): string[] {
   const seen = new Map<string, string>();
   for (const task of Object.values(state.tasks)) {
-    if (!task.repoPath) continue;
+    // An app build runs in the app's own workspace, which is proofdeck's, not one of the person's repositories.
+    if (!task.repoPath || task.forApp) continue;
     const last = seen.get(task.repoPath);
     if (!last || last < task.updatedAt) seen.set(task.repoPath, task.updatedAt);
   }

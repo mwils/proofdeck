@@ -5,8 +5,10 @@ import {
   CreateAppCommandSchema,
   PublishAppVersionCommandSchema,
   RepoFileQuerySchema,
+  appBuilds,
   appFileUrl,
   fold,
+  openAppBuild,
   knownRepos,
 } from './index';
 
@@ -66,5 +68,25 @@ describe('knownRepos', () => {
       { seq: 4, ts: ts(4), type: 'TaskCreated', taskId: 'd', title: 'D', repoPath: '/old' },
     ]);
     expect(knownRepos(state)).toEqual(['/old', '/new']);
+  });
+});
+
+describe('app builds', () => {
+  const ts = (h: number) => `2026-12-01T${String(h).padStart(2, '0')}:00:00.000Z`;
+  const state = fold([
+    { seq: 1, ts: ts(1), type: 'TaskCreated', taskId: 'mine', title: 'Mine', repoPath: '/repo' },
+    { seq: 2, ts: ts(2), type: 'TaskCreated', taskId: 'b1', title: 'Build', repoPath: '/ws/app1', forApp: 'app1' },
+    { seq: 3, ts: ts(3), type: 'TaskStatusChanged', taskId: 'b1', status: 'done' },
+    { seq: 4, ts: ts(4), type: 'TaskCreated', taskId: 'b2', title: 'Refine', repoPath: '/ws/app1', forApp: 'app1' },
+  ]);
+
+  it('keeps app workspaces out of the repositories apps are offered', () => {
+    expect(knownRepos(state)).toEqual(['/repo']);
+  });
+
+  it('lists an app’s builds and finds the one still open', () => {
+    expect(appBuilds(state, 'app1').map((task) => task.id)).toEqual(['b1', 'b2']);
+    expect(openAppBuild(state, 'app1')?.id).toBe('b2');
+    expect(openAppBuild(state, 'other')).toBeUndefined();
   });
 });

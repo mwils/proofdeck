@@ -1,6 +1,11 @@
 import type { z } from 'zod';
 import {
+  APPS_BUILD_PATH,
   APPS_PATH,
+  BuildAppResultSchema,
+  RefineAppResultSchema,
+  type BuildAppCommand,
+  type RefineAppCommand,
   CreateAppResultSchema,
   PublishAppVersionResultSchema,
   REPO_FILE_PATH,
@@ -67,6 +72,8 @@ export const api = {
   rename: (displayName: string) => call(IdentitySchema, IDENTITY_PATH, { displayName }),
 
   createApp: (command: CreateAppCommand) => call(CreateAppResultSchema, APPS_PATH, command),
+  buildApp: (command: BuildAppCommand) => call(BuildAppResultSchema, APPS_BUILD_PATH, command),
+  refineApp: (appId: string, command: RefineAppCommand) => call(RefineAppResultSchema, appPath(appId, 'refine'), command),
   publishApp: (appId: string, command: PublishAppVersionCommand) =>
     call(PublishAppVersionResultSchema, appPath(appId, 'versions'), command),
   activateApp: (appId: string, version: number) => call(ActionResultSchema, appPath(appId, 'activate'), { version }),

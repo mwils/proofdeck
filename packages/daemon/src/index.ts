@@ -7,4 +7,5 @@ export { formatReport, parseReport } from './report';
 export { startServer, type DaemonServer, type ServerOptions } from './server';
 export { TaskError, TaskManager, type TaskManagerOptions } from './taskManager';
 export { AppManager, type AppManagerOptions } from './appManager';
+export { AppWorkspaces, UnpublishableError } from './appWorkspace';
 export { BundleStore, bundleHash } from './bundleStore';

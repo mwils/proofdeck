@@ -3,7 +3,10 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import type { z } from 'zod';
 import {
+  APPS_BUILD_PATH,
   APPS_PATH,
+  BuildAppCommandSchema,
+  RefineAppCommandSchema,
   APP_SDK_PATH,
   APP_SDK_SOURCE,
   ActivateAppVersionCommandSchema,
@@ -196,6 +199,9 @@ async function handleHttp({ store, tasks, apps, identity, githubLogin }: Handler
     // A version's files never change, so the browser may keep them.
     return sendAppAsset(res, found.path, found.content, 'public, max-age=31536000, immutable');
   }
+  if (apps && method === 'POST' && pathname === APPS_BUILD_PATH) {
+    return sendJson(res, 201, await apps.buildApp(await readCommand(req, BuildAppCommandSchema), actor));
+  }
   if (apps && method === 'POST' && pathname === APPS_PATH) {
     return sendJson(res, 201, apps.createApp(await readCommand(req, CreateAppCommandSchema), actor));
   }
@@ -208,6 +214,8 @@ async function handleHttp({ store, tasks, apps, identity, githubLogin }: Handler
     switch (app[2]!) {
       case 'versions':
         return sendJson(res, 201, { version: apps.publish(appId, await readCommand(req, PublishAppVersionCommandSchema), actor) });
+      case 'refine':
+        return sendJson(res, 201, { taskId: await apps.refine(appId, await readCommand(req, RefineAppCommandSchema), actor) });
       case 'activate':
         apps.activate(appId, (await readCommand(req, ActivateAppVersionCommandSchema)).version, actor);
         return ok();
@@ -248,6 +256,8 @@ async function handleHttp({ store, tasks, apps, identity, githubLogin }: Handler
     switch (`${method} ${task[2]!}`) {
       case 'POST approve':
         requireJson(req);
+        // An app build that could not be published is refused before anything is merged.
+        await apps?.checkApproval(taskId);
         await tasks.approve(taskId, actor);
         return ok();
       case 'POST request-changes':

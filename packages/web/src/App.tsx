@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { CreateTaskCommandSchema, knownRepos, type Identity, type TaskState, type TaskStatus } from '@proofdeck/shared';
+import { CreateTaskCommandSchema, appBuilds, knownRepos, type Identity, type TaskState, type TaskStatus } from '@proofdeck/shared';
 import { api } from './api';
 import { AppsView } from './apps/AppsView';
 import { AppView } from './apps/AppView';
@@ -94,7 +94,14 @@ export function App() {
         {onApps ? (
           <AppsView apps={state.apps} />
         ) : app ? (
-          <AppView key={app.id} app={app} repos={knownRepos(state)} getState={() => client.getSnapshot().state} onEvent={client.onEvent} />
+          <AppView
+            key={app.id}
+            app={app}
+            builds={appBuilds(state, app.id)}
+            repos={knownRepos(state)}
+            getState={() => client.getSnapshot().state}
+            onEvent={client.onEvent}
+          />
         ) : appRoute ? (
           <p className="muted">{connection === 'live' ? 'That app does not exist.' : 'Loading…'}</p>
         ) : onWaiting ? (
@@ -113,7 +120,13 @@ export function App() {
         ) : onEvents ? (
           <AuditView tasks={state.tasks} lastSeq={state.lastSeq} load={api.events} />
         ) : selected ? (
-          <TaskView key={selected.id} task={selected} changes={state.changes} me={me?.actor} />
+          <TaskView
+            key={selected.id}
+            task={selected}
+            changes={state.changes}
+            me={me?.actor}
+            app={selected.forApp ? state.apps[selected.forApp] : undefined}
+          />
         ) : selectedId && connection !== 'live' ? (
           <p className="muted">Loading…</p>
         ) : (

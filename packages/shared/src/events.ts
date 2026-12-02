@@ -175,6 +175,12 @@ export const TaskCreatedSchema = z.object({
   repoPath: z.string().optional(),
   /** Chosen by the person who started the task. Absent (older logs) means `ask`. */
   autonomy: AutonomySchema.optional(),
+  /**
+   * The app this task builds, when it is an app build: approving it publishes
+   * the merged files as a new version of that app. Not named appId, which
+   * marks an app event.
+   */
+  forApp: z.string().min(1).optional(),
 });
 
 export const TaskStatusChangedSchema = z.object({
@@ -498,6 +504,15 @@ export const AppRenamedSchema = z.object({
   name: z.string().trim().min(1).max(100),
 });
 
+/** An approved build could not be published as a version: the files at its merge were not a valid app. */
+export const AppPublishFailedSchema = z.object({
+  type: z.literal('AppPublishFailed'),
+  ...appBase,
+  /** The approved build task. Not named taskId, which marks a task event. */
+  buildTaskId: z.string().min(1),
+  reason: z.string(),
+});
+
 /** Hidden from the app list. Its versions are kept, like everything in the log. */
 export const AppArchivedSchema = z.object({ type: z.literal('AppArchived'), ...appBase });
 export const AppRestoredSchema = z.object({ type: z.literal('AppRestored'), ...appBase });
@@ -541,6 +556,7 @@ export const EventInputSchema = z.discriminatedUnion('type', [
   AppCreatedSchema,
   AppVersionPublishedSchema,
   AppVersionActivatedSchema,
+  AppPublishFailedSchema,
   AppRenamedSchema,
   AppArchivedSchema,
   AppRestoredSchema,

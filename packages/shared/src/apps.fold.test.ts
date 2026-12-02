@@ -41,6 +41,7 @@ describe('app fold', () => {
       lastSeq: 1,
       versions: [],
       activeVersion: null,
+      publishFailure: null,
       archived: false,
     });
   });
@@ -99,6 +100,18 @@ describe('app fold', () => {
     expect(state.tasks).toEqual({});
     expect(state.changes).toEqual({});
     expect(subjectOf(created)).toBe('app1');
+  });
+
+  it('records a build that could not be published, until a version is published after it', () => {
+    const failed = fold([created, v1, { seq: 3, ts, type: 'AppPublishFailed', appId: 'app1', buildTaskId: 't1', reason: 'No index.html' }]);
+    expect(failed.apps.app1!.publishFailure).toEqual({ taskId: 't1', reason: 'No index.html' });
+    expect(fold([{ ...v2, seq: 4 }], failed).apps.app1!.publishFailure).toBeNull();
+  });
+
+  it('links a build task to its app without making it an app event', () => {
+    const state = fold([created, { seq: 2, ts, type: 'TaskCreated', taskId: 't1', title: 'Build', repoPath: '/ws', forApp: 'app1' }]);
+    expect(state.tasks.t1!.forApp).toBe('app1');
+    expect(state.apps.app1!.lastSeq).toBe(1);
   });
 
   it('rejects a bundle hash that is not a sha256', () => {

@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
-import { appFileUrl, type AppContext, type AppState, type Event, type State } from '@proofdeck/shared';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { RefineAppCommandSchema, appFileUrl, type AppContext, type AppState, type Event, type State, type TaskState } from '@proofdeck/shared';
 import { api } from '../api';
-import { ago } from '../format';
+import { ago, taskStatus } from '../format';
 import { AppBridgeHost, type BridgeDeps, type BridgeStatus } from './appBridge';
 
 export type AppActions = Pick<
   typeof api,
-  'activateApp' | 'renameApp' | 'archiveApp' | 'restoreApp' | 'review' | 'diff' | 'readRepoFile'
+  'activateApp' | 'renameApp' | 'archiveApp' | 'restoreApp' | 'refineApp' | 'review' | 'diff' | 'readRepoFile'
 >;
 
 export interface AppViewProps {
   app: AppState;
+  /** The app's build tasks, oldest first. */
+  builds?: TaskState[];
   /** Local repositories proofdeck knows, most recent first. */
   repos: string[];
   getState: () => State;
@@ -21,7 +23,7 @@ export interface AppViewProps {
 const repoKey = (appId: string) => `proofdeck.appRepo.${appId}`;
 
 /** One app, running in its sandboxed frame, with the version and repository it runs against. */
-export function AppView({ app, repos, getState, onEvent, actions = api }: AppViewProps) {
+export function AppView({ app, builds = [], repos, getState, onEvent, actions = api }: AppViewProps) {
   // Follows the active version unless the person picked another one to try.
   const [picked, setPicked] = useState<number | null>(null);
   const version = picked ?? app.activeVersion;
@@ -118,6 +120,7 @@ export function AppView({ app, repos, getState, onEvent, actions = api }: AppVie
           {error}
         </p>
       )}
+      <Builds app={app} builds={builds} refine={(prompt) => actions.refineApp(app.id, { prompt })} />
       {record && context ? (
         <AppFrame
           key={`${app.id}:${record.version}:${reloads}`}
@@ -128,7 +131,99 @@ export function AppView({ app, repos, getState, onEvent, actions = api }: AppVie
           onReload={() => setReloads((n) => n + 1)}
         />
       ) : (
-        <p className="muted">This app has no version to run yet.</p>
+        <p className="muted">
+          {builds.length > 0 ? 'The app runs here once its first build is approved.' : 'This app has no version to run yet.'}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * The app's builds: the one in flight (reviewed on its task page like any
+ * task), the box to ask for the next change, and the history.
+ */
+function Builds({ app, builds, refine }: { app: AppState; builds: TaskState[]; refine: (prompt: string) => Promise<unknown> }) {
+  const open = builds.find((task) => task.status !== 'done' && task.status !== 'discarded');
+  const [prompt, setPrompt] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const valid = RefineAppCommandSchema.safeParse({ prompt }).success;
+  const failure = app.publishFailure;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await refine(prompt);
+      setPrompt('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The request failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="app-builds" aria-label="Builds">
+      {failure && (
+        <p className="note warn" role="alert">
+          An approved build could not be published: {failure.reason}{' '}
+          <a href={`#/task/${failure.taskId}`}>See the build</a>
+        </p>
+      )}
+      {open ? (
+        <p className="note info" role="status">
+          <span className={`status ${taskStatus(open).className}`}>{taskStatus(open).label}</span>{' '}
+          <a href={`#/task/${open.id}`}>{open.title}</a>
+          {open.status === 'needs_review'
+            ? ': review it, then approve to publish, or request changes.'
+            : open.status === 'awaiting_approval'
+              ? ': the agent is waiting for you to allow an action.'
+              : open.status === 'failed'
+                ? ': the build failed. Request changes to continue it, or discard it.'
+                : ': the agent is working on it.'}
+        </p>
+      ) : (
+        <form className="refine-form" onSubmit={(event) => void submit(event)}>
+          <label htmlFor="refine-prompt">{app.activeVersion === null ? 'Ask for a build' : 'Ask for a change'}</label>
+          <div className="refine-row">
+            <input
+              id="refine-prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder={app.activeVersion === null ? 'What should it do?' : `Starts from v${app.activeVersion}`}
+            />
+            <button type="submit" disabled={!valid || busy}>
+              {busy ? 'Starting…' : 'Build'}
+            </button>
+          </div>
+          {error && (
+            <p className="note warn" role="alert">
+              {error}
+            </p>
+          )}
+        </form>
+      )}
+      {builds.length > 0 && (
+        <details className="build-history">
+          <summary>Builds ({builds.length})</summary>
+          <ul>
+            {[...builds].reverse().map((task) => {
+              const version = app.versions.find((v) => v.builtBy?.taskId === task.id)?.version;
+              return (
+                <li key={task.id}>
+                  <a href={`#/task/${task.id}`}>{task.title}</a>{' '}
+                  <span className="muted">
+                    {version ? `v${version}` : taskStatus(task).label} · {ago(task.createdAt)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
       )}
     </section>
   );
