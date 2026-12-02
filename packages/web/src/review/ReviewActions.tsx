@@ -21,7 +21,9 @@ export function ReviewActions({ task, api, change, me, exposure }: Props) {
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
 
-  const inReview = task.status === 'needs_review';
+  const merging = busy === 'approve' || task.merging;
+  // Once approved, the merge is under way: nothing else can be asked of the task until it lands or fails.
+  const inReview = task.status === 'needs_review' && !task.merging;
   const canRequest = inReview || (task.status === 'failed' && task.worktreePath !== null);
   const canDiscard = task.status !== 'done' && task.status !== 'discarded';
   if (!canDiscard) return null;
@@ -98,18 +100,18 @@ export function ReviewActions({ task, api, change, me, exposure }: Props) {
       {mode === 'idle' && (
         <div className="buttons">
           <button type="button" className="primary" disabled={!inReview || busy !== undefined} onClick={() => void run('approve', approve)}>
-            {busy === 'approve' ? 'Merging…' : `Approve and merge into ${task.baseBranch ?? 'base'}`}
+            {merging ? 'Merging…' : `Approve and merge into ${task.baseBranch ?? 'base'}`}
           </button>
           <button type="button" disabled={!canRequest || busy !== undefined} onClick={() => setMode('changes')}>
             Request changes
           </button>
-          <button type="button" className="quiet-danger" disabled={busy !== undefined} onClick={() => setMode('discard')}>
+          <button type="button" className="quiet-danger" disabled={busy !== undefined || task.merging} onClick={() => setMode('discard')}>
             Discard
           </button>
           {inReview && change && me ? (
             <Opened change={change} me={me} />
           ) : (
-            !inReview && <span className="muted">Approve becomes available when the run is ready for review.</span>
+            !inReview && !merging && <span className="muted">Approve becomes available when the run is ready for review.</span>
           )}
         </div>
       )}

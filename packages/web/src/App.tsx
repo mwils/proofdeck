@@ -3,7 +3,7 @@ import { CreateTaskCommandSchema, type Identity, type TaskState, type TaskStatus
 import { api } from './api';
 import { AuditView } from './audit/AuditView';
 import { ChangeView } from './ChangeView';
-import { STATUS_LABEL, ago } from './format';
+import { ago, taskStatus } from './format';
 import { Ledger } from './Ledger';
 import { stream as client } from './stream';
 import { TaskView } from './TaskView';
@@ -120,7 +120,7 @@ function TaskList({ tasks, selectedId }: { tasks: TaskState[]; selectedId: strin
             <a href={`#/task/${task.id}`} aria-current={task.id === selectedId ? 'page' : undefined}>
               <span className="task-list-title">{task.title}</span>
               <span className="task-list-meta">
-                <span className={`status ${task.status}`}>{STATUS_LABEL[task.status]}</span>
+                <span className={`status ${taskStatus(task).className}`}>{taskStatus(task).label}</span>
                 <span className="muted">{ago(task.updatedAt)}</span>
               </span>
             </a>

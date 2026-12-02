@@ -286,6 +286,7 @@ button.link {
 }
 
 .status.running,
+.status.merging,
 .status.queued {
   color: var(--accent);
 }

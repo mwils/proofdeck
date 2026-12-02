@@ -58,6 +58,8 @@ export interface TaskState {
 
   mergeCommit: string | null;
   mergeError: string | null;
+  /** An approval is recorded and its merge has neither landed nor failed yet. */
+  merging: boolean;
 
   /** Approval requests nobody has answered yet, oldest first. */
   pendingApprovals: PendingApproval[];
@@ -183,6 +185,7 @@ function created(event: Extract<Event, { type: 'TaskCreated' }>): TaskState {
     filesEdited: 0,
     mergeCommit: null,
     mergeError: null,
+    merging: false,
     pendingApprovals: [],
     changeIds: [],
   };
@@ -194,7 +197,8 @@ function changeTask(task: TaskState, event: TaskEvent): Partial<TaskState> {
     case 'TaskCreated':
       return {};
     case 'TaskStatusChanged':
-      return { status: event.status, statusReason: event.reason ?? null };
+      // A merge only happens while the task sits in review, so any status change ends it.
+      return { status: event.status, statusReason: event.reason ?? null, merging: false };
     case 'WorktreeCreated':
       return {
         worktreePath: event.worktreePath,
@@ -218,10 +222,11 @@ function changeTask(task: TaskState, event: TaskEvent): Partial<TaskState> {
     case 'RunCompleted':
       return { runs: task.runs + 1, report: event.report, headCommit: event.headCommit };
     case 'TaskMerged':
-      return { mergeCommit: event.commit, mergeError: null };
+      return { mergeCommit: event.commit, mergeError: null, merging: false };
     case 'MergeFailed':
-      return { mergeError: event.reason };
+      return { mergeError: event.reason, merging: false };
     case 'ReviewApproved':
+      return { mergeError: null, merging: true };
     case 'ChangesRequested':
       return { mergeError: null };
     case 'ApprovalRequested':

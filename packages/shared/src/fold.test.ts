@@ -48,6 +48,7 @@ describe('fold', () => {
       filesEdited: 1,
       mergeCommit: null,
       mergeError: null,
+      merging: false,
       pendingApprovals: [],
       changeIds: [],
     });
@@ -71,7 +72,11 @@ describe('fold', () => {
       ],
       fold(events),
     );
-    expect(merged.tasks.a).toMatchObject({ mergeError: 'conflict', status: 'needs_review' });
+    expect(merged.tasks.a).toMatchObject({ mergeError: 'conflict', status: 'needs_review', merging: false });
+
+    // Between the approval and the merge's outcome the task is merging, whatever its status still says.
+    const approved = fold([{ seq: 14, ts, type: 'ReviewApproved', taskId: 'a' }], merged);
+    expect(approved.tasks.a).toMatchObject({ merging: true, mergeError: null, status: 'needs_review' });
 
     const done = fold(
       [
@@ -86,6 +91,7 @@ describe('fold', () => {
       status: 'done',
       mergeCommit: 'm1',
       mergeError: null,
+      merging: false,
       worktreePath: null,
     });
   });

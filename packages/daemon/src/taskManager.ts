@@ -140,6 +140,14 @@ export class TaskManager {
           reason: 'The daemon restarted while this task was in progress.',
           actor: DAEMON,
         });
+      } else if (task.merging) {
+        // The merge was cut off part-way. Say so, so the task does not look like it is merging forever.
+        this.append({
+          type: 'MergeFailed',
+          taskId: task.id,
+          reason: `The daemon restarted during the merge. Check whether ${task.baseBranch ?? 'the base branch'} already has this work before approving again.`,
+          actor: DAEMON,
+        });
       }
     }
   }
@@ -198,6 +206,7 @@ export class TaskManager {
     if (task.status !== 'needs_review' && task.status !== 'failed') {
       throw new TaskError(409, `Cannot request changes on a task that is ${task.status}`);
     }
+    if (task.merging) throw new TaskError(409, 'This task is being merged');
     if (!task.worktreePath) throw new TaskError(409, 'This task has no worktree to work in');
     if (this.active.has(taskId)) throw new TaskError(409, 'The task is still busy');
 
@@ -212,6 +221,7 @@ export class TaskManager {
     if (task.status !== 'needs_review') {
       throw new TaskError(409, `Cannot approve a task that is ${task.status}`);
     }
+    if (task.merging) throw new TaskError(409, 'This task is already being merged');
     const { repoPath, baseBranch, headCommit } = task;
     if (!repoPath || !baseBranch || !headCommit) throw new TaskError(409, 'This task has nothing to merge');
 
@@ -237,8 +247,10 @@ export class TaskManager {
     }
     this.append({ type: 'TaskMerged', taskId, commit, into: baseBranch, actor: DAEMON });
     if (change) this.append({ type: 'ChangeMerged', changeId: change.id, mergeSha: commit, into: baseBranch, actor: DAEMON });
-    await this.removeWorktree(task);
+    // The merge has landed, so say so now. Removing a worktree can take a long time (think node_modules),
+    // and the task should not look unreviewed while that goes on.
     this.append({ type: 'TaskStatusChanged', taskId, status: 'done', actor: DAEMON });
+    await this.removeWorktree(task);
   }
 
   /** Stop any work in progress and delete the worktree and branch. */
@@ -247,6 +259,7 @@ export class TaskManager {
     if (task.status === 'done' || task.status === 'discarded' || this.discarding.has(taskId)) {
       throw new TaskError(409, `Cannot discard a task that is ${this.discarding.has(taskId) ? 'being discarded' : task.status}`);
     }
+    if (task.merging) throw new TaskError(409, 'Cannot discard a task that is being merged');
     this.discarding.add(taskId);
     try {
       this.append({ type: 'TaskDiscarded', taskId, actor });
