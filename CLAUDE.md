@@ -60,6 +60,9 @@ the codebase current as agents change it.
 - `pnpm check` runs typecheck, lint, and test across the workspace.
 - `pnpm typecheck`, `pnpm lint`, `pnpm test` run each one alone.
 - `pnpm dev` starts the daemon (port 4317) and the web app together.
+  The daemon does not restart on source changes: it owns running agents, and
+  when proofdeck is used on its own repo a merge rewrites its source. Use
+  `pnpm --filter @proofdeck/daemon dev:watch` when you want a restarting daemon.
 - `PROOFDECK_RUNNER=fake pnpm dev` uses a scripted agent instead of a real one.
 
 ## Repo files proofdeck reads (in the repo a task runs against)

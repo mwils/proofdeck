@@ -522,7 +522,7 @@ describe('approve', () => {
   it('refuses when there is nothing to merge or the task is not in review', async () => {
     const empty = await create();
     await tasks.idle();
-    await expect(tasks.approve(empty, USER)).rejects.toThrow(/Nothing to merge/);
+    await expect(tasks.approve(empty, USER)).rejects.toThrow(/Nothing to merge: this task made no changes/);
 
     const hold = gate();
     script = [{ type: 'wait', for: hold.promise }, { type: 'result', text: report() }];
@@ -571,6 +571,84 @@ describe('review', () => {
     const review = await buildReview(tasks.state, store, changeOf(taskId));
     expect(review.files.map((f) => f.path)).toEqual(['src/cart.ts']);
     expect((await readDiff(tasks.state, changeOf(taskId), 'src/cart.ts')).modified).toBe('export const total = 2;\n');
+  });
+});
+
+describe('an approval cut off by the daemon stopping', () => {
+  const finished = async () => {
+    script = [{ type: 'edit', path: 'src/cart.ts', content: 'export const total = 2;\n' }, { type: 'result', text: report() }];
+    const taskId = await create();
+    await tasks.idle();
+    return taskId;
+  };
+  /** What the daemon does up to the point it died: the merge is on the base branch, and (optionally) recorded. */
+  const mergeThenDie = (taskId: string, recorded: boolean) => {
+    const { branch } = tasks.task(taskId);
+    repo.git('merge', '-q', '--no-ff', '-m', 'Merge task', branch!);
+    const commit = repo.git('rev-parse', 'HEAD');
+    store.append({ type: 'ReviewApproved', taskId, actor: USER });
+    if (recorded) store.append({ type: 'TaskMerged', taskId, commit, into: 'main', actor: DAEMON_ACTOR });
+    return commit;
+  };
+
+  it('is finished at the next start: the task is done, its Change merged, its worktree and branch removed', async () => {
+    const taskId = await finished();
+    const { worktreePath, branch } = tasks.task(taskId);
+    const commit = mergeThenDie(taskId, true);
+    expect(tasks.task(taskId).status).toBe('needs_review'); // merged, yet still asking for review: the stuck state
+
+    const restarted = manager();
+    restarted.recover();
+    await restarted.idle();
+
+    expect(restarted.task(taskId)).toMatchObject({ status: 'done', mergeCommit: commit, worktreePath: null });
+    expect(restarted.state.changes[restarted.task(taskId).changeIds[0]!]!.status).toBe('merged');
+    expect(types(taskId).slice(-3)).toEqual(['TaskMerged', 'TaskStatusChanged', 'WorktreeRemoved']);
+    expect(existsSync(worktreePath!)).toBe(false);
+    expect(repo.git('branch', '--list', branch!)).toBe('');
+    expect(repo.git('rev-parse', 'main')).toBe(commit); // nothing was merged twice
+    await restarted.shutdown();
+  });
+
+  it('is finished only once, however many times the daemon restarts', async () => {
+    const taskId = await finished();
+    mergeThenDie(taskId, true);
+    for (let i = 0; i < 3; i++) {
+      const restarted = manager();
+      restarted.recover();
+      await restarted.idle();
+      await restarted.shutdown();
+    }
+    expect(statuses(taskId).filter((status) => status === 'done')).toHaveLength(1);
+    expect(ofType(taskId, 'WorktreeRemoved')).toHaveLength(1);
+  });
+
+  it('approving again completes the task when the merge landed but was never recorded', async () => {
+    const taskId = await finished();
+    const commit = mergeThenDie(taskId, false);
+    const restarted = manager();
+    restarted.recover(); // marks the interrupted merge as failed, as before
+    expect(restarted.task(taskId)).toMatchObject({ status: 'needs_review', mergeCommit: null });
+
+    await restarted.approve(taskId, USER);
+
+    expect(restarted.task(taskId)).toMatchObject({ status: 'done', mergeCommit: commit, mergeError: null });
+    expect(repo.git('rev-parse', 'main')).toBe(commit);
+    expect(ofType(taskId, 'TaskMerged')).toMatchObject([{ commit, into: 'main' }]);
+    await restarted.shutdown();
+  });
+
+  it('approving a task whose branch someone merged by hand completes it rather than failing', async () => {
+    const taskId = await finished();
+    repo.git('merge', '-q', '--no-ff', '-m', 'merged by hand', tasks.task(taskId).branch!);
+    repo.write('later.txt', 'more work on main\n');
+    repo.commit('later work');
+
+    await tasks.approve(taskId, USER);
+
+    expect(tasks.task(taskId).status).toBe('done');
+    expect(repo.git('log', '-1', '--format=%s', tasks.task(taskId).mergeCommit!)).toBe('merged by hand');
+    expect(ofType(taskId, 'MergeFailed')).toEqual([]);
   });
 });
 

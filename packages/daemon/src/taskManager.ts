@@ -140,6 +140,13 @@ export class TaskManager {
           reason: 'The daemon restarted while this task was in progress.',
           actor: DAEMON,
         });
+      } else if (task.mergeCommit && task.status !== 'done' && task.status !== 'discarded') {
+        // The merge landed and was recorded, but the daemon stopped before the
+        // rest of the approval was: the task was never marked done and its
+        // worktree was never removed. Finish it, rather than leave a merged
+        // task looking unreviewed and answering every approve with an error.
+        const merged = task;
+        this.launch(task.id, () => this.completeMerge(merged, task.mergeCommit!, task.baseBranch ?? undefined));
       } else if (task.merging) {
         // The merge was cut off part-way. Say so, so the task does not look like it is merging forever.
         this.append({
@@ -246,10 +253,22 @@ export class TaskManager {
       throw new TaskError(409, reason);
     }
     this.append({ type: 'TaskMerged', taskId, commit, into: baseBranch, actor: DAEMON });
-    if (change) this.append({ type: 'ChangeMerged', changeId: change.id, mergeSha: commit, into: baseBranch, actor: DAEMON });
-    // The merge has landed, so say so now. Removing a worktree can take a long time (think node_modules),
+    await this.completeMerge(task, commit, baseBranch);
+  }
+
+  /**
+   * Everything that follows a merge landing: the Change is merged, the task
+   * is done, the worktree goes. Also run at startup for a task whose merge
+   * was recorded but whose approval was cut off before it got this far.
+   */
+  private async completeMerge(task: TaskState, commit: string, into: string | undefined): Promise<void> {
+    const change = this.openChange(task);
+    if (change) {
+      this.append({ type: 'ChangeMerged', changeId: change.id, mergeSha: commit, ...(into ? { into } : {}), actor: DAEMON });
+    }
+    // Say it is done before removing the worktree. Removal can take a long time (think node_modules),
     // and the task should not look unreviewed while that goes on.
-    this.append({ type: 'TaskStatusChanged', taskId, status: 'done', actor: DAEMON });
+    this.append({ type: 'TaskStatusChanged', taskId: task.id, status: 'done', actor: DAEMON });
     await this.removeWorktree(task);
   }
 
@@ -766,7 +785,13 @@ export class TaskManager {
   private async merge(task: TaskState, repoPath: string, baseBranch: string, headCommit: string): Promise<string> {
     const tip = await git(repoPath, ['rev-parse', `refs/heads/${baseBranch}`]);
     if ((await gitTry(repoPath, ['merge-base', '--is-ancestor', headCommit, tip])).code === 0) {
-      throw new Error(`Nothing to merge: ${baseBranch} already contains this task's work`);
+      if (headCommit === task.baseCommit) throw new Error('Nothing to merge: this task made no changes');
+      // The work is already on the base branch: an earlier approval merged it
+      // and was cut off before recording that, or someone merged the branch by
+      // hand. Either way the approval's job is done; report the merge that
+      // brought it in instead of failing every time the button is pressed.
+      const merges = await git(repoPath, ['rev-list', '--ancestry-path', '--merges', `${headCommit}..${tip}`]);
+      return merges.split('\n').filter(Boolean).at(-1) ?? headCommit;
     }
 
     const merged = await gitTry(repoPath, ['merge-tree', '--write-tree', '--name-only', tip, headCommit]);
