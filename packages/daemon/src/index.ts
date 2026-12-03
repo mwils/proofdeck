@@ -6,6 +6,10 @@ export { FakeRunner, type FakeScript, type FakeStep, type FakeTurn } from './fak
 export { formatReport, parseReport } from './report';
 export { startServer, type DaemonServer, type ServerOptions } from './server';
 export { TaskError, TaskManager, type TaskManagerOptions } from './taskManager';
+export { AppCapabilities, type AppCapabilitiesOptions } from './appCapabilities';
+export { appFetch, isRefusedAddress, FetchRefusedError } from './appFetch';
+export { AppStorage } from './appStorage';
+export { ClaudeCodeModelClient, FakeModelClient, type ModelClient, type CompletionRequest } from './modelClient';
 export { AppManager, type AppManagerOptions } from './appManager';
 export { AppWorkspaces, UnpublishableError } from './appWorkspace';
 export { BundleStore, bundleHash } from './bundleStore';

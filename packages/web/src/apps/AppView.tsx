@@ -6,7 +6,18 @@ import { AppBridgeHost, type BridgeDeps, type BridgeStatus } from './appBridge';
 
 export type AppActions = Pick<
   typeof api,
-  'activateApp' | 'renameApp' | 'archiveApp' | 'restoreApp' | 'refineApp' | 'review' | 'diff' | 'readRepoFile'
+  | 'activateApp'
+  | 'renameApp'
+  | 'archiveApp'
+  | 'restoreApp'
+  | 'refineApp'
+  | 'review'
+  | 'diff'
+  | 'readRepoFile'
+  | 'appCommand'
+  | 'appStorage'
+  | 'appFetch'
+  | 'appComplete'
 >;
 
 export interface AppViewProps {
@@ -267,6 +278,11 @@ function AppFrame({
       review: (changeId) => latest.current.deps.actions.review(changeId),
       diff: (changeId, path) => latest.current.deps.actions.diff(changeId, path),
       readRepoFile: (query) => latest.current.deps.actions.readRepoFile(query),
+      // Always for the app this frame was opened for: the id comes from proofdeck, not from the app.
+      command: (command) => latest.current.deps.actions.appCommand(latest.current.context.appId, command),
+      storage: async (op) => (await latest.current.deps.actions.appStorage(latest.current.context.appId, op)).result,
+      fetch: (request) => latest.current.deps.actions.appFetch(latest.current.context.appId, request),
+      complete: (request) => latest.current.deps.actions.appComplete(latest.current.context.appId, request),
       open: (target) => {
         location.hash = 'taskId' in target ? `#/task/${target.taskId}` : `#/change/${encodeURIComponent(target.changeId)}`;
       },

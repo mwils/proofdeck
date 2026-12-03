@@ -38,7 +38,8 @@ describe('app workspaces', () => {
   });
 });
 
-describe('building apps with agent tasks', () => {
+// Each build runs real git and a scripted agent; under a full parallel test run they need more than the 5s default.
+describe('building apps with agent tasks', { timeout: 20_000 }, () => {
   let root: string;
   let store: EventStore;
   let bundles: BundleStore;

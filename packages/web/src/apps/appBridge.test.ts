@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BRIDGE_CONNECT, BRIDGE_HELLO, fold, type AppContext, type Event, type State } from '@proofdeck/shared';
+import { BRIDGE_CONNECT, BRIDGE_HELLO, fold, type AppCommand, type AppContext, type AppFetchRequest, type Event, type State } from '@proofdeck/shared';
 import { AppBridgeHost, type BridgeDeps, type FrameWindow } from './appBridge';
 
 const ts = '2026-12-01T10:00:00.000Z';
@@ -54,6 +54,10 @@ function setup(overrides: Partial<BridgeDeps> = {}) {
     diff: (changeId, path) => Promise.resolve({ changeId, path }),
     readRepoFile: (query) => Promise.resolve({ ...query, content: 'x' }),
     open: vi.fn(),
+    command: vi.fn((command: AppCommand) => Promise.resolve(command.kind === 'createTask' ? { taskId: 't9', seq: 9 } : { ok: true })),
+    storage: vi.fn(() => Promise.resolve({ area: 'auth' })),
+    fetch: vi.fn((request: AppFetchRequest) => Promise.resolve({ url: request.url, status: 200 })),
+    complete: vi.fn(() => Promise.resolve({ text: 'Summary.' })),
     ...overrides,
   };
   const frame = new FakeFrame();
@@ -111,11 +115,12 @@ describe('AppBridgeHost', () => {
   it('refuses methods it does not offer and reports failures', async () => {
     const { frame, hello } = setup({ review: () => Promise.reject(new Error('No such change')) });
     hello();
-    expect(await frame.call('createTask', { prompt: 'rm -rf' })).toEqual({
+    // Approving and merging stays with people: the bridge has no such method.
+    expect(await frame.call('approve', { taskId: 't1' })).toEqual({
       type: 'response',
       id: 1,
       ok: false,
-      error: 'The bridge does not offer createTask',
+      error: 'The bridge does not offer approve',
     });
     expect(await frame.call('getReview', { changeId: 'c1' })).toMatchObject({ ok: false, error: 'No such change' });
   });
@@ -155,6 +160,38 @@ describe('AppBridgeHost', () => {
     expect(listeners.size).toBe(0);
     hello();
     expect(frame.connects).toBe(1);
+  });
+
+  it('turns commands into daemon commands for this app, starting tasks in the picked repository', async () => {
+    const command = vi.fn(() => Promise.resolve({ ok: true }));
+    const { frame, hello, setContext } = setup({ command });
+    hello();
+    await frame.call('createTask', { prompt: 'Add a test', autonomy: 'auto' });
+    await frame.call('createTask', { prompt: 'Elsewhere', repo: '/other' });
+    await frame.call('decideApproval', { taskId: 't1', requestId: 'r1', decision: 'deny', note: 'no' });
+    await frame.call('sendMessage', { taskId: 't1', text: 'Use staging' });
+    expect(command.mock.calls).toEqual([
+      [{ kind: 'createTask', repoPath: '/repo', prompt: 'Add a test', autonomy: 'auto' }],
+      [{ kind: 'createTask', repoPath: '/other', prompt: 'Elsewhere' }],
+      [{ kind: 'decideApproval', taskId: 't1', requestId: 'r1', decision: 'deny', note: 'no' }],
+      [{ kind: 'sendMessage', taskId: 't1', text: 'Use staging' }],
+    ]);
+    setContext({ repo: null });
+    expect(await frame.call('createTask', { prompt: 'x' })).toMatchObject({ ok: false, error: 'No repository is picked for this app' });
+  });
+
+  it('passes storage, fetches and model calls through, after validating them', async () => {
+    const storage = vi.fn(() => Promise.resolve({ area: 'auth' }));
+    const fetch = vi.fn((request: AppFetchRequest) => Promise.resolve({ url: request.url, status: 200 }));
+    const { frame, hello } = setup({ storage, fetch });
+    hello();
+    expect(await frame.call('storage', { op: 'get', key: 'filters' })).toMatchObject({ ok: true, result: { area: 'auth' } });
+    expect(await frame.call('fetch', { url: 'https://api.example/x' })).toMatchObject({ result: { status: 200 } });
+    expect(fetch).toHaveBeenCalledWith({ url: 'https://api.example/x', method: 'GET', headers: {} });
+    expect(await frame.call('complete', { prompt: 'Summarise' })).toMatchObject({ result: { text: 'Summary.' } });
+    expect(await frame.call('storage', { op: 'drop' })).toMatchObject({ ok: false });
+    expect(await frame.call('fetch', { url: 'not a url' })).toMatchObject({ ok: false });
+    expect(storage).toHaveBeenCalledTimes(1);
   });
 
   it('pushes a changed context', async () => {

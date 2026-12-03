@@ -30,6 +30,7 @@ import {
   type Identity as IdentityResponse,
   type ServerMessage,
 } from '@proofdeck/shared';
+import type { AppCapabilities } from './appCapabilities';
 import type { AppManager } from './appManager';
 import { queryAudit } from './audit';
 import type { EventStore } from './eventStore';
@@ -42,6 +43,8 @@ export interface ServerOptions {
   tasks: TaskManager;
   /** Generated mini-apps. Without it the app routes answer 404. */
   apps?: AppManager;
+  /** What apps can do beyond reading. Without it those routes answer 404. */
+  capabilities?: AppCapabilities;
   /** Who commands are attributed to. Defaults to an identity that is not saved anywhere. */
   identity?: Identity;
   /** The GitHub login config maps the local person to, if any. */
@@ -81,10 +84,10 @@ function isLocal(req: IncomingMessage, allowOpaqueOrigin = false): boolean {
 }
 
 export async function startServer(options: ServerOptions): Promise<DaemonServer> {
-  const { store, tasks, apps, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
+  const { store, tasks, apps, capabilities, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
 
   const http = createServer((req, res) => {
-    handleHttp({ store, tasks, apps, identity, githubLogin }, req, res).catch((error: unknown) => {
+    handleHttp({ store, tasks, apps, capabilities, identity, githubLogin }, req, res).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
       } else if (error instanceof TaskError) {
@@ -154,9 +157,9 @@ const CHANGE_ROUTE = /^\/changes\/([^/]+)\/([a-z-]+)$/;
 const APP_ROUTE = /^\/apps\/([^/]+)\/([a-z-]+)$/;
 const APP_FILE_ROUTE = /^\/apps\/([^/]+)\/v\/(\d+)\/(.*)$/;
 
-type Handlers = Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>> & Pick<ServerOptions, 'apps'>;
+type Handlers = Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>> & Pick<ServerOptions, 'apps' | 'capabilities'>;
 
-async function handleHttp({ store, tasks, apps, identity, githubLogin }: Handlers, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleHttp({ store, tasks, apps, capabilities, identity, githubLogin }: Handlers, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const { pathname } = url;
   const method = req.method ?? 'GET';
@@ -209,6 +212,20 @@ async function handleHttp({ store, tasks, apps, identity, githubLogin }: Handler
     return sendJson(res, 200, await apps.readFile(Object.fromEntries(url.searchParams)));
   }
   const app = APP_ROUTE.exec(pathname);
+  if (capabilities && app && method === 'POST') {
+    // Called by the proofdeck page for the app frame it hosts. The frame itself is refused above (opaque origin).
+    const appId = decodeURIComponent(app[1]!);
+    switch (app[2]!) {
+      case 'command':
+        return sendJson(res, 200, await capabilities.command(appId, await readJson(req)));
+      case 'storage':
+        return sendJson(res, 200, capabilities.storage(appId, await readJson(req)));
+      case 'fetch':
+        return sendJson(res, 200, await capabilities.fetch(appId, await readJson(req)));
+      case 'complete':
+        return sendJson(res, 200, await capabilities.complete(appId, await readJson(req)));
+    }
+  }
   if (apps && app && method === 'POST') {
     const appId = decodeURIComponent(app[1]!);
     switch (app[2]!) {
@@ -307,6 +324,16 @@ async function readCommand<S extends z.ZodType>(req: IncomingMessage, schema: S)
     throw new TaskError(400, `invalid command: ${detail}`);
   }
   return command.data;
+}
+
+/** A JSON body, validated by whoever receives it. */
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  requireJson(req);
+  try {
+    return JSON.parse(await readBody(req)) as unknown;
+  } catch {
+    throw new TaskError(400, 'body must be JSON under 1 MB');
+  }
 }
 
 function parseAfterSeq(url: string | undefined): number | null {

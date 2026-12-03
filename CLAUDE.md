@@ -86,6 +86,23 @@ Generated mini-apps: small static web apps that run beside proofdeck.
   State drifts from what that file promises the agent.
 - One open build per app at a time; follow-ups to it go through request
   changes.
+- Beyond reading, an app can create tasks (only in repositories proofdeck
+  has run a task in), decide approvals and send messages. These go through
+  `POST /apps/:id/command` (`daemon/src/appCapabilities.ts`) and are recorded
+  under the app's own actor (`app:<appId>`), never the person's. An app
+  cannot approve, merge or discard a task, or record review exposure.
+- App storage (`app_kv` table in `events.db`) is the one exception to
+  "every state change is an event": it is the app's private key-value data,
+  not proofdeck state, and is overwritten in place.
+- `proofdeck.fetch` is proxied by the daemon (`daemon/src/appFetch.ts`) so
+  apps can reach hosts without CORS. It refuses loopback, unspecified and
+  link-local addresses, checked on the URL, on every DNS answer and on every
+  redirect, so an app can never call the daemon itself. Fetches are not
+  logged.
+- `proofdeck.claude.complete` goes through the `ModelClient` interface
+  (`daemon/src/modelClient.ts`), the only place outside the AgentRunner
+  implementations that starts a vendor CLI. Calls have no tools, and at most
+  two run at once.
 - Apps can also be installed from a folder with
   `pnpm --filter @proofdeck/daemon app:install <dir>`. `examples/apps/` holds
   samples.

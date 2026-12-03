@@ -1,4 +1,8 @@
 import {
+  type AppCommand,
+  type AppCompleteRequest,
+  type AppFetchRequest,
+  type AppStorageOp,
   BRIDGE_CONNECT,
   BRIDGE_HELLO,
   BridgeRequestSchema,
@@ -20,6 +24,11 @@ export interface BridgeDeps {
   diff(changeId: string, path: string): Promise<unknown>;
   readRepoFile(query: RepoFileQuery): Promise<unknown>;
   open(target: { taskId: string } | { changeId: string }): void;
+  /** Sent to the daemon for this app; it records them under the app's actor. */
+  command(command: AppCommand): Promise<unknown>;
+  storage(op: AppStorageOp): Promise<unknown>;
+  fetch(request: AppFetchRequest): Promise<unknown>;
+  complete(request: AppCompleteRequest): Promise<unknown>;
 }
 
 /** The app frame's window, as far as the host needs it. */
@@ -40,8 +49,9 @@ export type BridgeStatus = 'waiting' | 'connected' | 'closed';
  * - only the first document loaded into the frame is ever given a port. If
  *   the frame navigates (its iframe fires `load` a second time), the port is
  *   closed and never replaced, so a page the app navigated to gets nothing;
- * - requests are validated against the bridge's schema, and the bridge only
- *   offers what the person could see or do in proofdeck themselves.
+ * - requests are validated against the bridge's schema. Reads are what the
+ *   person could see in proofdeck; commands go to the daemon for this app,
+ *   which records them under the app's own actor, never the person's.
  */
 export class AppBridgeHost {
   private port: MessagePort | null = null;
@@ -149,6 +159,21 @@ export class AppBridgeHost {
       case 'open':
         this.deps.open(request.params);
         return null;
+      case 'createTask': {
+        const { repo = this.deps.context().repo, prompt, autonomy } = request.params;
+        if (!repo) throw new Error('No repository is picked for this app');
+        return this.deps.command({ kind: 'createTask', repoPath: repo, prompt, ...(autonomy ? { autonomy } : {}) });
+      }
+      case 'decideApproval':
+        return this.deps.command({ kind: 'decideApproval', ...request.params });
+      case 'sendMessage':
+        return this.deps.command({ kind: 'sendMessage', ...request.params });
+      case 'storage':
+        return this.deps.storage(request.params);
+      case 'fetch':
+        return this.deps.fetch(request.params);
+      case 'complete':
+        return this.deps.complete(request.params);
     }
   }
 }

@@ -1,5 +1,12 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 import {
+  AppCompleteResultSchema,
+  AppFetchResponseSchema,
+  AppStorageResultSchema,
+  type AppCommand,
+  type AppCompleteRequest,
+  type AppFetchRequest,
+  type AppStorageOp,
   APPS_BUILD_PATH,
   APPS_PATH,
   BuildAppResultSchema,
@@ -74,6 +81,12 @@ export const api = {
   createApp: (command: CreateAppCommand) => call(CreateAppResultSchema, APPS_PATH, command),
   buildApp: (command: BuildAppCommand) => call(BuildAppResultSchema, APPS_BUILD_PATH, command),
   refineApp: (appId: string, command: RefineAppCommand) => call(RefineAppResultSchema, appPath(appId, 'refine'), command),
+  /** On behalf of an app frame: what it may do beyond reading. */
+  appCommand: (appId: string, command: AppCommand) =>
+    call(z.union([CreateTaskResultSchema, ActionResultSchema]), appPath(appId, 'command'), command),
+  appStorage: (appId: string, op: AppStorageOp) => call(AppStorageResultSchema, appPath(appId, 'storage'), op),
+  appFetch: (appId: string, request: AppFetchRequest) => call(AppFetchResponseSchema, appPath(appId, 'fetch'), request),
+  appComplete: (appId: string, request: AppCompleteRequest) => call(AppCompleteResultSchema, appPath(appId, 'complete'), request),
   publishApp: (appId: string, command: PublishAppVersionCommand) =>
     call(PublishAppVersionResultSchema, appPath(appId, 'versions'), command),
   activateApp: (appId: string, version: number) => call(ActionResultSchema, appPath(appId, 'activate'), { version }),

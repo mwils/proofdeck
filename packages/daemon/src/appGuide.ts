@@ -50,23 +50,49 @@ before writing code. In short:
 - \`getReview(changeId)\` and \`getDiff(changeId, path)\` give what proofdeck's
   review screen shows.
 - \`open({ taskId })\` or \`open({ changeId })\` shows it in proofdeck.
-- The bridge is read-only for now: an app cannot create tasks, approve or
-  change anything.
+
+## Acting, keeping data, reaching out
+
+\`\`\`js
+await proofdeck.createTask('Add a test for the expiry path');  // in the picked repo
+await proofdeck.decideApproval(taskId, requestId, 'allow');     // a task's pendingApprovals
+await proofdeck.sendMessage(taskId, 'Use the staging config');
+await proofdeck.storage.set('filters', { area: 'auth' });       // any JSON, kept across reloads
+const res = await proofdeck.fetch('https://jira.example.com/rest/api/2/issue/X-1', {
+  headers: { authorization: \`Bearer \${token}\` },
+});
+const summary = await proofdeck.claude.complete('Summarise these changes: ...');
+\`\`\`
+
+- Everything an app does is recorded in proofdeck's log as done by this app.
+  Only act when the person asks: a button they click, never on load or on a
+  timer. Never allow an agent's action (\`decideApproval\`) without the
+  person choosing to, and show what is being allowed before they do.
+- An app cannot approve or merge a task, or discard one. That stays with
+  people, in proofdeck.
+- \`storage\` is this app's own, and survives new versions. Use it for
+  settings and for tokens the person pastes in (ask for them in the app; do
+  not put any in the code).
+- \`proofdeck.fetch\` works with hosts that do not allow cross-origin calls,
+  but cannot reach this machine (localhost). Request bodies are text.
+- \`proofdeck.claude.complete\` is one completion, with no tools and no
+  memory between calls. It takes seconds: show that something is happening,
+  and do not call it in a loop or on every event.
 
 ## The sandbox
 
 The app runs with an opaque origin, so:
 
-- No cookies, and \`localStorage\`, \`sessionStorage\` and IndexedDB throw. Keep
-  state in memory.
+- No cookies, and \`localStorage\`, \`sessionStorage\` and IndexedDB throw. Use
+  \`proofdeck.storage\` for anything that should last.
 - No \`alert\`, \`confirm\` or \`prompt\`, no popups, no new tabs.
 - Never navigate the frame away from index.html (no plain links to other
   pages, no \`location = ...\`): proofdeck then cuts the app off from the
   bridge. Build multiple views inside one page, with hash changes or plain
   DOM, if you need them.
-- \`fetch\` to other hosts works only when they send CORS headers. Prefer no
-  dependencies; if you need one, import it as an ES module from a CDN such as
-  https://esm.sh.
+- The browser's own \`fetch\` to other hosts works only when they send CORS
+  headers; use \`proofdeck.fetch\` otherwise. Prefer no dependencies; if you
+  need one, import it as an ES module from a CDN such as https://esm.sh.
 
 ## Look and feel
 

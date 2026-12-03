@@ -2,13 +2,16 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CreateRunner } from './agentRunner';
+import { AppCapabilities } from './appCapabilities';
 import { AppManager } from './appManager';
+import { AppStorage } from './appStorage';
 import { AppWorkspaces } from './appWorkspace';
 import { BundleStore } from './bundleStore';
 import { ClaudeCodeRunner } from './claudeCodeRunner';
 import { GitHubConnector, Poller, resolveGitHubToken } from './connectors';
 import { GitHubMirror } from './connectors/github/mirror';
 import { loadDaemonConfig } from './daemonConfig';
+import { ClaudeCodeModelClient, FakeModelClient } from './modelClient';
 import { createDemoRunner } from './demoRunner';
 import { EventStore } from './eventStore';
 import { Identity } from './identity';
@@ -22,6 +25,7 @@ import { TaskManager } from './taskManager';
  *   PROOFDECK_HOME           where the log and worktrees live (default ~/.proofdeck)
  *   PROOFDECK_DB             event log path (default $PROOFDECK_HOME/events.db)
  *   PROOFDECK_RUNNER         `claude` (default) or `fake` for a scripted demo agent
+ *                            (and a canned model for apps' model calls)
  *   PROOFDECK_ALLOWED_TOOLS  comma-separated tools the real agent may use without
  *                            asking, e.g. `Bash(pnpm test:*),Bash(git diff:*)`
  *   PROOFDECK_GITHUB_TOKEN   token for the read-only GitHub connector; falls back
@@ -54,13 +58,20 @@ const apps = new AppManager({
   builds: { tasks, workspaces: new AppWorkspaces(join(home, 'apps'), bundles) },
 });
 apps.recover();
+const appStorage = new AppStorage(dbPath);
+const capabilities = new AppCapabilities({
+  state: () => tasks.state,
+  tasks,
+  storage: appStorage,
+  model: runnerKind === 'fake' ? new FakeModelClient() : new ClaudeCodeModelClient(),
+});
 const identity = new Identity(join(home, 'identity.json'));
 const configPath = join(home, 'config.json');
 const config = loadDaemonConfig(configPath);
 if (config.error) console.warn(config.error);
 const githubLogin = () => config.github.logins[identity.current.id] ?? null;
 
-const server = await startServer({ store, tasks, apps, identity, githubLogin, port });
+const server = await startServer({ store, tasks, apps, capabilities, identity, githubLogin, port });
 console.log(`proofdeck daemon on http://127.0.0.1:${server.port} (runner: ${runnerKind}, log: ${dbPath})`);
 
 /** The read-only GitHub connector: observe pull requests, mirror their commits, keep their Changes in step. */
@@ -114,6 +125,7 @@ const shutdown = () => {
   Promise.allSettled([server.close(), tasks.shutdown(), apps.shutdown(), stopGitHub()])
     .then(() => {
       bundles.close();
+      appStorage.close();
       store.close();
     })
     .catch((error: unknown) => console.error(error))

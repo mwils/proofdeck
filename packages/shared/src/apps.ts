@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AutonomySchema } from './events';
+import { AutonomySchema, type Actor } from './events';
 import type { State } from './fold';
 
 /*
@@ -11,6 +11,10 @@ import type { State } from './fold';
  *   POST /apps                          CreateAppCommand          -> CreateAppResult
  *   POST /apps/build                    BuildAppCommand           -> BuildAppResult
  *   POST /apps/:id/refine               RefineAppCommand          -> RefineAppResult
+ *   POST /apps/:id/command              AppCommand                -> ActionResult | CreateTaskResult
+ *   POST /apps/:id/storage              AppStorageOp              -> AppStorageResult
+ *   POST /apps/:id/fetch                AppFetchRequest           -> AppFetchResponse
+ *   POST /apps/:id/complete             AppCompleteRequest        -> AppCompleteResult
  *   POST /apps/:id/versions             PublishAppVersionCommand  -> PublishAppVersionResult
  *   POST /apps/:id/activate             ActivateAppVersionCommand -> ActionResult
  *   POST /apps/:id/rename               RenameAppCommand          -> ActionResult
@@ -21,6 +25,10 @@ import type { State } from './fold';
  *   GET  /repos/file?repo=&path=&ref=                             -> RepoFile
  *
  * App state (names, versions) arrives on the event stream like everything else.
+ *
+ * The four capability routes are called by the proofdeck page on behalf of
+ * the app frame it hosts, never by the frame itself (it has an opaque origin,
+ * which the daemon refuses there). Commands are attributed to the app's actor.
  */
 
 export const APPS_PATH = '/apps';
@@ -29,7 +37,20 @@ export const APPS_BUILD_PATH = '/apps/build';
 export const APP_SDK_PATH = '/apps/sdk.js';
 export const REPO_FILE_PATH = '/repos/file';
 
-export type AppAction = 'versions' | 'refine' | 'activate' | 'rename' | 'archive' | 'restore';
+export type AppAction =
+  | 'versions'
+  | 'refine'
+  | 'activate'
+  | 'rename'
+  | 'archive'
+  | 'restore'
+  | 'command'
+  | 'storage'
+  | 'fetch'
+  | 'complete';
+
+/** Who an app's commands are attributed to. Not a person: isHuman is false for it. */
+export const appActor = (appId: string, appName: string): Actor => ({ id: `app:${appId}`, displayName: `${appName} (app)` });
 export const appPath = (appId: string, action: AppAction) => `${APPS_PATH}/${encodeURIComponent(appId)}/${action}`;
 /** Where a file of one version of an app is served. The empty path is the version's root. */
 export const appFileUrl = (appId: string, version: number, path = '') =>
@@ -108,6 +129,77 @@ export const openAppBuild = (state: State, appId: string) =>
 export const ActivateAppVersionCommandSchema = z.object({ version: z.number().int().positive() });
 export const RenameAppCommandSchema = z.object({ name: z.string().trim().min(1).max(100) });
 
+/* ---------------------------------------------------------------- *
+ * Capabilities: what an app can do beyond reading.
+ * ---------------------------------------------------------------- */
+
+/** Commands an app may issue. Each lands in the log attributed to the app. */
+export const AppCommandSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('createTask'),
+    /** One of the repositories proofdeck has run tasks in. */
+    repoPath: z.string().trim().min(1),
+    prompt: z.string().trim().min(1).max(20_000),
+    autonomy: AutonomySchema.optional(),
+  }),
+  z.object({
+    kind: z.literal('decideApproval'),
+    taskId: z.string().min(1),
+    requestId: z.string().min(1),
+    decision: z.enum(['allow', 'deny']),
+    note: z.string().trim().max(2000).optional(),
+  }),
+  z.object({ kind: z.literal('sendMessage'), taskId: z.string().min(1), text: z.string().trim().min(1).max(20_000) }),
+]);
+export type AppCommand = z.infer<typeof AppCommandSchema>;
+
+export const MAX_APP_STORAGE_VALUE_BYTES = 256 * 1024;
+export const MAX_APP_STORAGE_BYTES = 5 * 1024 * 1024;
+const StorageKeySchema = z.string().min(1).max(200);
+
+/**
+ * An app's own key-value store, kept by the daemon. Values are any JSON.
+ * Not events: this is the app's private data, not proofdeck's state, and
+ * logging every write would bury the audit trail.
+ */
+export const AppStorageOpSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('get'), key: StorageKeySchema }),
+  z.object({ op: z.literal('set'), key: StorageKeySchema, value: z.json() }),
+  z.object({ op: z.literal('delete'), key: StorageKeySchema }),
+  z.object({ op: z.literal('keys'), prefix: z.string().max(200).optional() }),
+]);
+export type AppStorageOp = z.infer<typeof AppStorageOpSchema>;
+/** get: the value or null; keys: the sorted keys; set and delete: null. */
+export const AppStorageResultSchema = z.object({ result: z.json() });
+
+/** A request made through the daemon, so an app can reach hosts that do not allow cross-origin calls. */
+export const AppFetchRequestSchema = z.object({
+  url: z.string().url().max(8000),
+  method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']).default('GET'),
+  headers: z.record(z.string(), z.string()).default({}),
+  /** Text only. */
+  body: z.string().max(1024 * 1024).optional(),
+});
+export type AppFetchRequest = z.input<typeof AppFetchRequestSchema>;
+
+export const AppFetchResponseSchema = z.object({
+  /** After redirects. */
+  url: z.string(),
+  status: z.number().int(),
+  statusText: z.string(),
+  headers: z.record(z.string(), z.string()),
+  bodyBase64: z.string(),
+});
+export type AppFetchResponse = z.infer<typeof AppFetchResponseSchema>;
+
+/** One model completion, with no tools. */
+export const AppCompleteRequestSchema = z.object({
+  prompt: z.string().min(1).max(200_000),
+  system: z.string().max(20_000).optional(),
+});
+export type AppCompleteRequest = z.infer<typeof AppCompleteRequestSchema>;
+export const AppCompleteResultSchema = z.object({ text: z.string() });
+
 /** A ref proofdeck will pass to git: no leading dash, so it can never be read as an option. */
 const GitRefSchema = z.string().regex(/^[A-Za-z0-9._/@{}~^][A-Za-z0-9._/@{}~^-]*$/, 'not a git ref').max(200);
 
@@ -178,6 +270,24 @@ export const BridgeRequestSchema = z.discriminatedUnion('method', [
   request('readFile', RepoFileQuerySchema.partial({ repo: true })),
   /** Show a task or change in proofdeck itself. */
   request('open', z.union([z.object({ taskId: z.string().min(1) }), z.object({ changeId: z.string().min(1) })])),
+  /** Start a task; repo defaults to the picked repository. */
+  request(
+    'createTask',
+    z.object({ repo: z.string().min(1).optional(), prompt: z.string().min(1), autonomy: AutonomySchema.optional() }),
+  ),
+  request(
+    'decideApproval',
+    z.object({
+      taskId: z.string().min(1),
+      requestId: z.string().min(1),
+      decision: z.enum(['allow', 'deny']),
+      note: z.string().optional(),
+    }),
+  ),
+  request('sendMessage', z.object({ taskId: z.string().min(1), text: z.string().min(1) })),
+  request('storage', AppStorageOpSchema),
+  request('fetch', AppFetchRequestSchema),
+  request('complete', AppCompleteRequestSchema),
 ]);
 export type BridgeRequest = z.infer<typeof BridgeRequestSchema>;
 export type BridgeMethod = BridgeRequest['method'];
