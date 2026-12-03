@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { APP_TYPES_PATH } from './appGuide';
 import { FakeRunner, type FakeStep } from './fakeRunner';
 import { formatReport } from './report';
 
@@ -9,7 +12,12 @@ const pause = (ms: number): FakeStep => ({ type: 'wait', for: new Promise((resol
  * files chosen to exercise the review view's risk ordering.
  */
 export function createDemoRunner(): FakeRunner {
-  return new FakeRunner(({ turn, prompt }) => {
+  return new FakeRunner(({ turn, prompt, worktreePath }) => {
+    // An app workspace: build a small live dashboard instead.
+    if (existsSync(join(worktreePath, APP_TYPES_PATH))) {
+      // A refinement starts from a published version, so its first turn is not a first build.
+      return appBuild(existsSync(join(worktreePath, 'index.html')) ? turn + 1 : turn, prompt);
+    }
     if (turn > 0) {
       return [
         { type: 'message', text: 'Addressing the review feedback.' },
@@ -75,6 +83,75 @@ export function createDemoRunner(): FakeRunner {
     ];
   });
 }
+
+/** The scripted build of a small app: a live count of tasks by status. Later turns restyle it. */
+function appBuild(turn: number, prompt: string): FakeStep[] {
+  const accent = turn === 0 ? '#2456c9' : '#1a7a3c';
+  return [
+    { type: 'message', text: turn === 0 ? 'Reading CLAUDE.md and the SDK declarations.' : 'Updating the app as asked.' },
+    pause(500),
+    { type: 'edit', path: 'index.html', content: APP_HTML },
+    { type: 'edit', path: 'app.js', content: APP_JS },
+    { type: 'edit', path: 'style.css', content: APP_CSS.replace('ACCENT', accent) },
+    pause(300),
+    {
+      type: 'result',
+      text: `Done.\n\n${formatReport({
+        summary: turn === 0 ? 'Built a live board counting tasks by status.' : `Followed up on: ${prompt.split('\n')[0]}`,
+        assumptions: ['Counting every task, not only those in the picked repository.'],
+        uncertainties: ['The app could not be run here: there is no browser.'],
+      })}`,
+    },
+  ];
+}
+
+const APP_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <h1>Tasks by status</h1>
+    <ul id="counts"><li>Loading…</li></ul>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
+`;
+
+const APP_JS = `import proofdeck from '/apps/sdk.js';
+
+const list = document.getElementById('counts');
+let timer = null;
+
+async function render() {
+  const state = await proofdeck.getState();
+  const counts = {};
+  for (const task of Object.values(state.tasks)) counts[task.status] = (counts[task.status] ?? 0) + 1;
+  const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  list.replaceChildren(
+    ...(rows.length ? rows : [['no tasks yet', '']]).map(([status, count]) => {
+      const item = document.createElement('li');
+      item.textContent = count === '' ? status : status.replace(/_/g, ' ') + ': ' + count;
+      return item;
+    }),
+  );
+}
+
+proofdeck.onEvent(() => {
+  clearTimeout(timer);
+  timer = setTimeout(render, 150);
+});
+render().catch((error) => {
+  list.textContent = 'Could not read proofdeck: ' + error.message;
+});
+`;
+
+const APP_CSS = `:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+body { margin: 1rem; }
+h1 { font-size: 1.1rem; color: ACCENT; }
+li { margin: 0.2rem 0; }
+`;
 
 const SESSION = `export interface Session {
   userId: string;

@@ -1,5 +1,28 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 import {
+  APP_STARTERS_PATH,
+  AppStarterSchema,
+  AppCompleteResultSchema,
+  AppFetchResponseSchema,
+  AppStorageResultSchema,
+  type AppCommand,
+  type AppCompleteRequest,
+  type AppFetchRequest,
+  type AppStorageOp,
+  APPS_BUILD_PATH,
+  APPS_PATH,
+  BuildAppResultSchema,
+  RefineAppResultSchema,
+  type BuildAppCommand,
+  type RefineAppCommand,
+  CreateAppResultSchema,
+  PublishAppVersionResultSchema,
+  REPO_FILE_PATH,
+  RepoFileSchema,
+  appPath,
+  type CreateAppCommand,
+  type PublishAppVersionCommand,
+  type RepoFileQuery,
   AUDIT_PATH,
   ActionResultSchema,
   AuditPageSchema,
@@ -56,6 +79,29 @@ export const api = {
   events: (query: z.input<typeof AuditQuerySchema>) => call(AuditPageSchema, `${AUDIT_PATH}?${auditQueryString(query)}`),
   identity: () => call(IdentitySchema, IDENTITY_PATH),
   rename: (displayName: string) => call(IdentitySchema, IDENTITY_PATH, { displayName }),
+
+  createApp: (command: CreateAppCommand) => call(CreateAppResultSchema, APPS_PATH, command),
+  buildApp: (command: BuildAppCommand) => call(BuildAppResultSchema, APPS_BUILD_PATH, command),
+  appStarters: () => call(z.array(AppStarterSchema), APP_STARTERS_PATH),
+  installStarter: (starter: string) => call(CreateAppResultSchema, APP_STARTERS_PATH, { starter }),
+  refineApp: (appId: string, command: RefineAppCommand) => call(RefineAppResultSchema, appPath(appId, 'refine'), command),
+  /** On behalf of an app frame: what it may do beyond reading. */
+  appCommand: (appId: string, command: AppCommand) =>
+    call(z.union([CreateTaskResultSchema, ActionResultSchema]), appPath(appId, 'command'), command),
+  appStorage: (appId: string, op: AppStorageOp) => call(AppStorageResultSchema, appPath(appId, 'storage'), op),
+  appFetch: (appId: string, request: AppFetchRequest) => call(AppFetchResponseSchema, appPath(appId, 'fetch'), request),
+  appComplete: (appId: string, request: AppCompleteRequest) => call(AppCompleteResultSchema, appPath(appId, 'complete'), request),
+  publishApp: (appId: string, command: PublishAppVersionCommand) =>
+    call(PublishAppVersionResultSchema, appPath(appId, 'versions'), command),
+  activateApp: (appId: string, version: number) => call(ActionResultSchema, appPath(appId, 'activate'), { version }),
+  renameApp: (appId: string, name: string) => call(ActionResultSchema, appPath(appId, 'rename'), { name }),
+  archiveApp: (appId: string) => call(ActionResultSchema, appPath(appId, 'archive'), {}),
+  restoreApp: (appId: string) => call(ActionResultSchema, appPath(appId, 'restore'), {}),
+  readRepoFile: (query: RepoFileQuery) =>
+    call(
+      RepoFileSchema,
+      `${REPO_FILE_PATH}?${new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => typeof entry[1] === 'string')).toString()}`,
+    ),
 };
 
 export type Api = typeof api;

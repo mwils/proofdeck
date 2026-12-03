@@ -1,4 +1,4 @@
-import { ServerMessageSchema, applyEvent, initialState, type State } from '@proofdeck/shared';
+import { ServerMessageSchema, applyEvent, initialState, type Event, type State } from '@proofdeck/shared';
 
 export interface SocketHandlers {
   onOpen(): void;
@@ -44,6 +44,7 @@ const defaultDelay = (attempt: number) => Math.min(250 * 2 ** attempt, 5000);
 export class EventStreamClient {
   private snapshot: StreamSnapshot = { state: initialState, connection: 'connecting' };
   private readonly listeners = new Set<() => void>();
+  private readonly eventListeners = new Set<(event: Event) => void>();
   private readonly connect: Connect;
   private readonly delay: (attempt: number) => number;
   private socket: { close(): void } | undefined;
@@ -81,6 +82,17 @@ export class EventStreamClient {
     };
   };
 
+  /**
+   * Called with each event as it is folded in: once per event, never for a
+   * replayed one already applied. Returns an unsubscribe function.
+   */
+  onEvent = (listener: (event: Event) => void): (() => void) => {
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  };
+
   private open(): void {
     const generation = ++this.generation;
     const current = () => this.running && generation === this.generation;
@@ -114,7 +126,17 @@ export class EventStreamClient {
       return;
     }
     if (message.data.type === 'event') {
-      this.update({ state: applyEvent(this.snapshot.state, message.data.event) });
+      const { event } = message.data;
+      const state = applyEvent(this.snapshot.state, event);
+      if (state === this.snapshot.state) return;
+      this.update({ state });
+      for (const listener of this.eventListeners) {
+        try {
+          listener(event);
+        } catch (error) {
+          console.error('event listener failed', error);
+        }
+      }
     } else {
       this.update({ connection: 'live' });
     }

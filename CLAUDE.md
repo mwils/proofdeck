@@ -55,6 +55,63 @@ the codebase current as agents change it.
   code runs on it as on a task. The review surface has one code path for
   every origin.
 
+## Apps
+
+Generated mini-apps: small static web apps that run beside proofdeck.
+
+- An app is its own event subject (`appId`), like a task or a change.
+  `AppVersionPublished` names a bundle by hash; the files live in the
+  `app_bundle_files` table of `events.db`, content-addressed and, like the
+  log, never updated or deleted.
+- An app runs in an iframe sandboxed without `allow-same-origin`, and its
+  files are served with a CSP `sandbox` header, so it always has an opaque
+  origin. It reaches proofdeck only through the bridge (`shared/src/apps.ts`,
+  host in `web/src/apps/appBridge.ts`); the daemon refuses an opaque origin
+  on every route except app files and `/apps/sdk.js`.
+- Only the first document in an app frame gets a bridge port. If the frame
+  navigates, the port is closed and never replaced.
+- Repository files are read from git at a ref, and only from repositories
+  proofdeck has run a task in.
+- An app is built by an agent task: `POST /apps/build` (or `/apps/:id/refine`)
+  creates an ordinary task, marked `forApp` on its TaskCreated, whose repoPath
+  is the app's workspace (`$PROOFDECK_HOME/apps/<appId>`, a git repo on
+  `main`). It is reviewed like any task; approving merges into the
+  workspace, and the merged files are published as a new version. A build
+  that is not a publishable app is refused at approval, before the merge.
+- A workspace is not the record. Before every build it is brought back in
+  step with the app's active version, so building after a rollback starts
+  from the version that runs. Its `CLAUDE.md` (`daemon/src/appGuide.ts`) and
+  `proofdeck-app.d.ts` (copied from `shared/src/appSdkTypes.ts`) are written
+  by proofdeck and never published. appSdkTypes.test.ts fails if the real
+  State drifts from what that file promises the agent.
+- One open build per app at a time; follow-ups to it go through request
+  changes.
+- Beyond reading, an app can create tasks (only in repositories proofdeck
+  has run a task in), decide approvals and send messages. These go through
+  `POST /apps/:id/command` (`daemon/src/appCapabilities.ts`) and are recorded
+  under the app's own actor (`app:<appId>`), never the person's. An app
+  cannot approve, merge or discard a task, or record review exposure.
+- App storage (`app_kv` table in `events.db`) is the one exception to
+  "every state change is an event": it is the app's private key-value data,
+  not proofdeck state, and is overwritten in place.
+- `proofdeck.fetch` is proxied by the daemon (`daemon/src/appFetch.ts`) so
+  apps can reach hosts without CORS. It refuses loopback, unspecified and
+  link-local addresses, checked on the URL, on every DNS answer and on every
+  redirect, so an app can never call the daemon itself. Fetches are not
+  logged.
+- `proofdeck.claude.complete` goes through the `ModelClient` interface
+  (`daemon/src/modelClient.ts`), the only place outside the AgentRunner
+  implementations that starts a vendor CLI. Calls have no tools, and at most
+  two run at once.
+- Starters: each folder in `examples/apps/` with a `.starter.json` (name,
+  description) and an index.html is offered on the Apps page
+  (`GET`/`POST /apps/starters`, `daemon/src/appStarters.ts`). Adding one
+  publishes its files as a new app, the same as any other version; after
+  that it is an ordinary app with no tie to its folder.
+  appStarters.test.ts checks every shipped starter is a publishable bundle.
+- Apps can also be installed from a folder with
+  `pnpm --filter @proofdeck/daemon app:install <dir>`.
+
 ## Commands
 
 - `pnpm check` runs typecheck, lint, and test across the workspace.
@@ -82,3 +139,4 @@ the codebase current as agents change it.
 - `config.json`: watched GitHub repos, poll interval, and the mapping from
   actor id to GitHub login (see `packages/daemon/src/daemonConfig.ts`).
 - `worktrees/`: one per task. `mirrors/`: one bare repository per watched repo.
+- `apps/`: one git workspace per app, where its builds run.

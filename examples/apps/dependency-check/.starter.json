@@ -1,0 +1,4 @@
+{
+  "name": "Dependency check",
+  "description": "Reads package.json from the picked repository, asks the npm registry for the latest versions, and starts an agent task to upgrade any you choose."
+}

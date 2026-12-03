@@ -175,6 +175,12 @@ export const TaskCreatedSchema = z.object({
   repoPath: z.string().optional(),
   /** Chosen by the person who started the task. Absent (older logs) means `ask`. */
   autonomy: AutonomySchema.optional(),
+  /**
+   * The app this task builds, when it is an app build: approving it publishes
+   * the merged files as a new version of that app. Not named appId, which
+   * marks an app event.
+   */
+  forApp: z.string().min(1).optional(),
 });
 
 export const TaskStatusChangedSchema = z.object({
@@ -453,6 +459,64 @@ export const PullRequestMergedSchema = z.object({
 /** Closed without merging. */
 export const PullRequestClosedSchema = z.object({ type: z.literal('PullRequestClosed'), ...changeBase });
 
+/**
+ * App events: about one generated mini-app. Never keyed to a task or a
+ * change, so the key is `appId`; a build task is linked through `builtBy`.
+ */
+const appBase = { appId: z.string().min(1), actor: ActorSchema.optional() };
+
+export const AppCreatedSchema = z.object({
+  type: z.literal('AppCreated'),
+  ...appBase,
+  name: z.string().trim().min(1).max(100),
+  /** What the person asked for, when the app came from a prompt. */
+  prompt: z.string().optional(),
+});
+
+/**
+ * A new version of the app's files was stored and made the active one. The
+ * files themselves live in the bundle store under `bundleHash`, so the log
+ * stays small; a bundle is never changed once stored.
+ */
+export const AppVersionPublishedSchema = z.object({
+  type: z.literal('AppVersionPublished'),
+  ...appBase,
+  /** 1 for the first version, then one more than the last. */
+  version: z.number().int().positive(),
+  bundleHash: z.string().regex(/^[0-9a-f]{64}$/),
+  /** The file loaded first, relative to the bundle root. */
+  entry: z.string().min(1),
+  files: z.array(z.string().min(1)),
+  /** The agent task and Change that produced this version, when it was built by one. */
+  builtBy: z.object({ taskId: z.string().min(1), changeId: z.string().min(1).optional() }).optional(),
+});
+
+/** An earlier (or the latest) version became the one that runs. */
+export const AppVersionActivatedSchema = z.object({
+  type: z.literal('AppVersionActivated'),
+  ...appBase,
+  version: z.number().int().positive(),
+});
+
+export const AppRenamedSchema = z.object({
+  type: z.literal('AppRenamed'),
+  ...appBase,
+  name: z.string().trim().min(1).max(100),
+});
+
+/** An approved build could not be published as a version: the files at its merge were not a valid app. */
+export const AppPublishFailedSchema = z.object({
+  type: z.literal('AppPublishFailed'),
+  ...appBase,
+  /** The approved build task. Not named taskId, which marks a task event. */
+  buildTaskId: z.string().min(1),
+  reason: z.string(),
+});
+
+/** Hidden from the app list. Its versions are kept, like everything in the log. */
+export const AppArchivedSchema = z.object({ type: z.literal('AppArchived'), ...appBase });
+export const AppRestoredSchema = z.object({ type: z.literal('AppRestored'), ...appBase });
+
 /** An event as a writer submits it: the log has not yet assigned seq or ts. */
 export const EventInputSchema = z.discriminatedUnion('type', [
   TaskCreatedSchema,
@@ -489,6 +553,13 @@ export const EventInputSchema = z.discriminatedUnion('type', [
   CheckStatusChangedSchema,
   PullRequestMergedSchema,
   PullRequestClosedSchema,
+  AppCreatedSchema,
+  AppVersionPublishedSchema,
+  AppVersionActivatedSchema,
+  AppPublishFailedSchema,
+  AppRenamedSchema,
+  AppArchivedSchema,
+  AppRestoredSchema,
 ]);
 export type EventInput = z.infer<typeof EventInputSchema>;
 
@@ -505,6 +576,8 @@ export type EventType = Event['type'];
 export type EventOf<T extends EventType> = Extract<Event, { type: T }>;
 export type TaskEvent = Extract<Event, { taskId: string }>;
 export type ChangeEvent = Extract<Event, { changeId: string }>;
+export type AppEvent = Extract<Event, { appId: string }>;
+export const isAppEvent = (event: Event): event is AppEvent => 'appId' in event;
 
 const PULL_REQUEST_EVENT_TYPES = [
   'PullRequestObserved',
@@ -524,5 +597,6 @@ export const pullRequestChangeId = (repo: string, number: number): string => `pr
 /** The origin ref of that Change. */
 export const pullRequestRef = (repo: string, number: number): string => `${repo}#${number}`;
 
-/** The task or change an event is about. The log indexes events by this. */
-export const subjectOf = (event: EventInput): string => ('taskId' in event ? event.taskId : event.changeId);
+/** The task, change or app an event is about. The log indexes events by this. */
+export const subjectOf = (event: EventInput): string =>
+  'taskId' in event ? event.taskId : 'appId' in event ? event.appId : event.changeId;

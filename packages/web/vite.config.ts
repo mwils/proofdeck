@@ -12,6 +12,8 @@ export default defineConfig({
       '/audit': daemon,
       '/changes': daemon,
       '/identity': daemon,
+      '/apps': daemon,
+      '/repos': daemon,
       '/events': { target: daemon, ws: true },
     },
   },

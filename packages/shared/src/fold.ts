@@ -1,6 +1,7 @@
-import { isPullRequestEvent } from './events';
+import { isAppEvent, isPullRequestEvent } from './events';
 import type {
   Actor,
+  AppEvent,
   AgentAction,
   Autonomy,
   ApprovalDepth,
@@ -31,6 +32,8 @@ export interface TaskState {
   repoPath: string | null;
   /** `auto`: actions no policy rule lists are left to the agent's own safety check instead of a person. */
   autonomy: Autonomy;
+  /** The app this task builds, if it is an app build. */
+  forApp: string | null;
   status: TaskStatus;
   statusReason: string | null;
   createdAt: string;
@@ -143,15 +146,43 @@ export interface PullRequestState {
   updatedAt: string;
 }
 
+export interface AppVersionRecord {
+  version: number;
+  bundleHash: string;
+  entry: string;
+  files: string[];
+  publishedAt: string;
+  actor: Actor | null;
+  builtBy: { taskId: string; changeId: string | null } | null;
+}
+
+/** A generated mini-app. Its files live in the bundle store; this is what the log says about them. */
+export interface AppState {
+  id: string;
+  name: string;
+  prompt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastSeq: number;
+  /** Oldest first. */
+  versions: AppVersionRecord[];
+  /** The version that runs; null until one is published. */
+  activeVersion: number | null;
+  /** The last approved build that could not be published, until a version is published after it. */
+  publishFailure: { taskId: string; reason: string } | null;
+  archived: boolean;
+}
+
 export interface State {
   tasks: Record<string, TaskState>;
   changes: Record<string, ChangeState>;
   pullRequests: Record<string, PullRequestState>;
+  apps: Record<string, AppState>;
   /** seq of the last event folded in; 0 when empty. */
   lastSeq: number;
 }
 
-export const initialState: State = { tasks: {}, changes: {}, pullRequests: {}, lastSeq: 0 };
+export const initialState: State = { tasks: {}, changes: {}, pullRequests: {}, apps: {}, lastSeq: 0 };
 
 /** A comparable name for a file's content at some head. A deleted file has a version too. */
 export const versionOf = (file: ChangeFile): string => file.blob ?? 'deleted';
@@ -165,6 +196,7 @@ function created(event: Extract<Event, { type: 'TaskCreated' }>): TaskState {
     prompt: event.prompt ?? event.title,
     repoPath: event.repoPath ?? null,
     autonomy: event.autonomy ?? 'ask',
+    forApp: event.forApp ?? null,
     status: 'queued',
     statusReason: null,
     createdAt: event.ts,
@@ -368,6 +400,58 @@ function changeChange(change: ChangeState, event: Exclude<ChangeEvent, PullReque
   }
 }
 
+/** What an app event changes on an app that already exists. */
+function changeApp(app: AppState, event: AppEvent): Partial<AppState> {
+  switch (event.type) {
+    case 'AppCreated':
+      return {};
+    case 'AppVersionPublished':
+      // Versions are numbered by the writer; one that does not follow the last is a stale write and is ignored.
+      if (event.version !== (app.versions.at(-1)?.version ?? 0) + 1) return {};
+      return {
+        versions: [
+          ...app.versions,
+          {
+            version: event.version,
+            bundleHash: event.bundleHash,
+            entry: event.entry,
+            files: event.files,
+            publishedAt: event.ts,
+            actor: event.actor ?? null,
+            builtBy: event.builtBy ? { taskId: event.builtBy.taskId, changeId: event.builtBy.changeId ?? null } : null,
+          },
+        ],
+        activeVersion: event.version,
+        publishFailure: null,
+      };
+    case 'AppPublishFailed':
+      return { publishFailure: { taskId: event.buildTaskId, reason: event.reason } };
+    case 'AppVersionActivated':
+      return app.versions.some((v) => v.version === event.version) ? { activeVersion: event.version } : {};
+    case 'AppRenamed':
+      return { name: event.name };
+    case 'AppArchived':
+      return { archived: true };
+    case 'AppRestored':
+      return { archived: false };
+  }
+}
+
+function createdApp(event: Extract<Event, { type: 'AppCreated' }>): AppState {
+  return {
+    id: event.appId,
+    name: event.name,
+    prompt: event.prompt ?? null,
+    createdAt: event.ts,
+    updatedAt: event.ts,
+    lastSeq: event.seq,
+    versions: [],
+    activeVersion: null,
+    publishFailure: null,
+    archived: false,
+  };
+}
+
 /**
  * Fold one event into state. Pure, and idempotent on seq: an event at or
  * below state.lastSeq returns the same state object, so a replayed or
@@ -376,9 +460,17 @@ function changeChange(change: ChangeState, event: Exclude<ChangeEvent, PullReque
 export function applyEvent(state: State, event: Event): State {
   if (event.seq <= state.lastSeq) return state;
   const stamp = { updatedAt: event.ts, lastSeq: event.seq };
-  let { tasks, changes, pullRequests } = state;
+  let { tasks, changes, pullRequests, apps } = state;
 
-  if ('taskId' in event) {
+  if (isAppEvent(event)) {
+    const existing = apps[event.appId];
+    const app = existing
+      ? { ...existing, ...changeApp(existing, event), ...stamp }
+      : event.type === 'AppCreated'
+        ? createdApp(event)
+        : undefined;
+    if (app) apps = { ...apps, [app.id]: app };
+  } else if ('taskId' in event) {
     const existing = tasks[event.taskId];
     // A second TaskCreated for the same id does not overwrite the first.
     const task = existing
@@ -411,7 +503,7 @@ export function applyEvent(state: State, event: Event): State {
     }
   }
 
-  return { tasks, changes, pullRequests, lastSeq: event.seq };
+  return { tasks, changes, pullRequests, apps, lastSeq: event.seq };
 }
 
 export function fold(events: Iterable<Event>, from: State = initialState): State {

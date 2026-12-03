@@ -28,6 +28,7 @@ describe('fold', () => {
       prompt: 'Fix the login bug',
       repoPath: '/repo',
       autonomy: 'ask',
+      forApp: null,
       status: 'needs_review',
       statusReason: null,
       createdAt: ts,
@@ -143,7 +144,7 @@ describe('fold', () => {
       taskId: 'ghost',
       status: 'running',
     });
-    expect(state).toEqual({ tasks: {}, changes: {}, pullRequests: {}, lastSeq: 1 });
+    expect(state).toEqual({ tasks: {}, changes: {}, pullRequests: {}, apps: {}, lastSeq: 1 });
   });
 
   it('reads the autonomy a task was started with, and ask when the event has none', () => {

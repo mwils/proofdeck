@@ -100,7 +100,7 @@ export function ReviewActions({ task, api, change, me, exposure }: Props) {
       {mode === 'idle' && (
         <div className="buttons">
           <button type="button" className="primary" disabled={!inReview || busy !== undefined} onClick={() => void run('approve', approve)}>
-            {merging ? 'Merging…' : `Approve and merge into ${task.baseBranch ?? 'base'}`}
+            {merging ? (task.forApp ? 'Publishing…' : 'Merging…') : task.forApp ? 'Approve and publish' : `Approve and merge into ${task.baseBranch ?? 'base'}`}
           </button>
           <button type="button" disabled={!canRequest || busy !== undefined} onClick={() => setMode('changes')}>
             Request changes

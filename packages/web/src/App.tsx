@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { CreateTaskCommandSchema, type Identity, type TaskState, type TaskStatus } from '@proofdeck/shared';
+import { CreateTaskCommandSchema, appBuilds, knownRepos, type Identity, type TaskState, type TaskStatus } from '@proofdeck/shared';
 import { api } from './api';
+import { AppsView } from './apps/AppsView';
+import { AppView } from './apps/AppView';
 import { AuditView } from './audit/AuditView';
 import { ChangeView } from './ChangeView';
 import { ago, taskStatus } from './format';
@@ -44,6 +46,9 @@ export function App() {
   }, []);
   const onEvents = route === '#/events';
   const onWaiting = route === '#/waiting';
+  const onApps = route === '#/apps';
+  const appRoute = /^#\/app\/([^/]+)$/.exec(route)?.[1];
+  const app = appRoute ? state.apps[decodeURIComponent(appRoute)] : undefined;
   const changeRoute = /^#\/change\/(.+)$/.exec(route)?.[1];
   const change = changeRoute ? state.changes[decodeURIComponent(changeRoute)] : undefined;
   const [me, setMe] = useState<Identity>();
@@ -71,6 +76,9 @@ export function App() {
         <a href="#/waiting" className="nav-top" aria-current={onWaiting ? 'page' : undefined}>
           Waiting on me
         </a>
+        <a href="#/apps" className="nav-top" aria-current={onApps || appRoute ? 'page' : undefined}>
+          Apps
+        </a>
         <button type="button" className="new-task" onClick={() => select(null)}>
           New task
         </button>
@@ -83,7 +91,20 @@ export function App() {
         </footer>
       </aside>
       <main className="main">
-        {onWaiting ? (
+        {onApps ? (
+          <AppsView apps={state.apps} />
+        ) : app ? (
+          <AppView
+            key={app.id}
+            app={app}
+            builds={appBuilds(state, app.id)}
+            repos={knownRepos(state)}
+            getState={() => client.getSnapshot().state}
+            onEvent={client.onEvent}
+          />
+        ) : appRoute ? (
+          <p className="muted">{connection === 'live' ? 'That app does not exist.' : 'Loading…'}</p>
+        ) : onWaiting ? (
           me ? (
             <>
               <WaitingView state={state} me={{ actorId: me.actor.id, githubLogin: me.githubLogin }} />
@@ -99,7 +120,13 @@ export function App() {
         ) : onEvents ? (
           <AuditView tasks={state.tasks} lastSeq={state.lastSeq} load={api.events} />
         ) : selected ? (
-          <TaskView key={selected.id} task={selected} changes={state.changes} me={me?.actor} />
+          <TaskView
+            key={selected.id}
+            task={selected}
+            changes={state.changes}
+            me={me?.actor}
+            app={selected.forApp ? state.apps[selected.forApp] : undefined}
+          />
         ) : selectedId && connection !== 'live' ? (
           <p className="muted">Loading…</p>
         ) : (

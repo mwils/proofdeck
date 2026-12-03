@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Triage board</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Triage board</h1>
+      <label><input type="checkbox" id="all-repos" /> All repositories</label>
+      <span id="scope" class="muted"></span>
+      <span id="live" class="muted">connecting…</span>
+    </header>
+    <main id="board" aria-live="polite"></main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -949,3 +949,194 @@ a.button.primary {
   padding-top: 1.25rem;
   border-top: 1px solid var(--border);
 }
+
+/* Apps */
+
+.app-list {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.app-list li {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.7rem 0.9rem;
+  background: var(--panel);
+}
+
+.app-list a {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.app-list-name {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.app-list-prompt {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+}
+
+.starters {
+  margin: 1.5rem 0 1rem;
+}
+
+.starters h2 {
+  font-size: 1rem;
+  margin: 0 0 0.25rem;
+}
+
+.starter-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 0.5rem;
+}
+
+.starter-list li {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 0.7rem 0.9rem;
+}
+
+.starter-list p {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+}
+
+.apps-archived summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.app-view {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 1.75rem);
+}
+
+.app-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.app-bar h1 a {
+  text-decoration: none;
+}
+
+.app-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.app-controls select {
+  max-width: 22rem;
+}
+
+.app-prompt {
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
+}
+
+.app-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 70vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.build-form {
+  margin: 1rem 0 1.5rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.build-form > label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.4rem;
+}
+
+.build-form textarea {
+  width: 100%;
+}
+
+.build-form-row,
+.refine-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.6rem 0 0.4rem;
+}
+
+.build-form-row input:not([type='checkbox']) {
+  flex: 1;
+  min-width: 10rem;
+  padding: 0.4rem 0.5rem;
+}
+
+.app-builds {
+  margin-bottom: 0.75rem;
+}
+
+.refine-form label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.refine-row {
+  margin-top: 0.25rem;
+}
+
+.refine-row input {
+  flex: 1;
+  padding: 0.4rem 0.5rem;
+}
+
+.build-history {
+  font-size: 0.85rem;
+}
+
+.build-history summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.build-history ul {
+  margin: 0.4rem 0;
+  padding-left: 1.2rem;
+}
+
+.build-form-row .check {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+}

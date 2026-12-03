@@ -1,11 +1,22 @@
-import type { Actor, ChangeState, TaskState } from '@proofdeck/shared';
+import type { Actor, AppState, ChangeState, TaskState } from '@proofdeck/shared';
 import { api } from './api';
 import { ChangeReview, useExposureTracker } from './ChangeReview';
 import { plural, taskStatus } from './format';
 import { ReviewActions } from './review/ReviewActions';
 import { Approvals, LiveRun } from './steering/Steering';
 
-export function TaskView({ task, changes, me }: { task: TaskState; changes: Record<string, ChangeState>; me?: Actor }) {
+export function TaskView({
+  task,
+  changes,
+  me,
+  app,
+}: {
+  task: TaskState;
+  changes: Record<string, ChangeState>;
+  me?: Actor;
+  /** The app this task builds, when it is an app build. */
+  app?: AppState;
+}) {
   // A task's review is the review of the Change it produced. Before its first run completes there is none.
   const change = task.changeIds.map((id) => changes[id]).findLast((candidate) => candidate !== undefined);
   const exposure = useExposureTracker(change?.id);
@@ -41,6 +52,7 @@ export function TaskView({ task, changes, me }: { task: TaskState; changes: Reco
         )}
       </header>
 
+      {app && <AppBuildNote task={task} app={app} />}
       <Approvals task={task} api={api} />
       {working && <LiveRun task={task} api={api} />}
       {task.status === 'needs_review' && task.statusReason && <p className="note info">{task.statusReason}. Its work so far is below.</p>}
@@ -73,5 +85,31 @@ export function TaskView({ task, changes, me }: { task: TaskState; changes: Reco
 
       <ReviewActions task={task} api={api} change={change} me={me} exposure={exposure} />
     </article>
+  );
+}
+
+/** On an app build: which app it builds, and what approving it does or did. */
+function AppBuildNote({ task, app }: { task: TaskState; app: AppState }) {
+  const published = app.versions.find((v) => v.builtBy?.taskId === task.id);
+  const failure = app.publishFailure?.taskId === task.id ? app.publishFailure.reason : null;
+  const link = <a href={`#/app/${app.id}`}>{app.name}</a>;
+  if (published) {
+    return (
+      <p className="note info">
+        Published as version {published.version} of {link}.
+      </p>
+    );
+  }
+  if (failure) {
+    return (
+      <p className="note warn" role="alert">
+        This build of {link} was merged but could not be published: {failure}
+      </p>
+    );
+  }
+  return (
+    <p className="note info">
+      This task builds the app {link}. Approving it publishes the result as a new version.
+    </p>
   );
 }

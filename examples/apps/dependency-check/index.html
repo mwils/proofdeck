@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dependency check</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Dependency check</h1>
+      <span id="scope" class="muted"></span>
+    </header>
+    <div class="toolbar">
+      <button class="action" id="check">Check now</button>
+      <label><input type="checkbox" id="outdated-only" checked /> Outdated only</label>
+      <span id="checked" class="muted"></span>
+      <span style="flex:1"></span>
+      <button class="action primary" id="upgrade" disabled>Ask an agent to upgrade</button>
+    </div>
+    <div id="notice"></div>
+    <main id="results" aria-live="polite"><p class="muted">Loading…</p></main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
