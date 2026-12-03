@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  APP_STARTERS_PATH,
+  AppStarterSchema,
   AppCompleteResultSchema,
   AppFetchResponseSchema,
   AppStorageResultSchema,
@@ -80,6 +82,8 @@ export const api = {
 
   createApp: (command: CreateAppCommand) => call(CreateAppResultSchema, APPS_PATH, command),
   buildApp: (command: BuildAppCommand) => call(BuildAppResultSchema, APPS_BUILD_PATH, command),
+  appStarters: () => call(z.array(AppStarterSchema), APP_STARTERS_PATH),
+  installStarter: (starter: string) => call(CreateAppResultSchema, APP_STARTERS_PATH, { starter }),
   refineApp: (appId: string, command: RefineAppCommand) => call(RefineAppResultSchema, appPath(appId, 'refine'), command),
   /** On behalf of an app frame: what it may do beyond reading. */
   appCommand: (appId: string, command: AppCommand) =>

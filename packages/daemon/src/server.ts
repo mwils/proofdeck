@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import type { z } from 'zod';
 import {
+  APP_STARTERS_PATH,
   APPS_BUILD_PATH,
   APPS_PATH,
   BuildAppCommandSchema,
@@ -12,6 +13,7 @@ import {
   ActivateAppVersionCommandSchema,
   AppFilePathSchema,
   CreateAppCommandSchema,
+  InstallStarterCommandSchema,
   PublishAppVersionCommandSchema,
   REPO_FILE_PATH,
   RenameAppCommandSchema,
@@ -32,6 +34,7 @@ import {
 } from '@proofdeck/shared';
 import type { AppCapabilities } from './appCapabilities';
 import type { AppManager } from './appManager';
+import type { AppStarters } from './appStarters';
 import { queryAudit } from './audit';
 import type { EventStore } from './eventStore';
 import { Identity } from './identity';
@@ -45,6 +48,8 @@ export interface ServerOptions {
   apps?: AppManager;
   /** What apps can do beyond reading. Without it those routes answer 404. */
   capabilities?: AppCapabilities;
+  /** Ready-made apps that can be installed without a build. */
+  starters?: AppStarters;
   /** Who commands are attributed to. Defaults to an identity that is not saved anywhere. */
   identity?: Identity;
   /** The GitHub login config maps the local person to, if any. */
@@ -84,10 +89,10 @@ function isLocal(req: IncomingMessage, allowOpaqueOrigin = false): boolean {
 }
 
 export async function startServer(options: ServerOptions): Promise<DaemonServer> {
-  const { store, tasks, apps, capabilities, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
+  const { store, tasks, apps, capabilities, starters, port = 0, host = '127.0.0.1', identity = new Identity(null), githubLogin = () => null } = options;
 
   const http = createServer((req, res) => {
-    handleHttp({ store, tasks, apps, capabilities, identity, githubLogin }, req, res).catch((error: unknown) => {
+    handleHttp({ store, tasks, apps, capabilities, starters, identity, githubLogin }, req, res).catch((error: unknown) => {
       if (res.headersSent) {
         res.end();
       } else if (error instanceof TaskError) {
@@ -157,9 +162,9 @@ const CHANGE_ROUTE = /^\/changes\/([^/]+)\/([a-z-]+)$/;
 const APP_ROUTE = /^\/apps\/([^/]+)\/([a-z-]+)$/;
 const APP_FILE_ROUTE = /^\/apps\/([^/]+)\/v\/(\d+)\/(.*)$/;
 
-type Handlers = Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>> & Pick<ServerOptions, 'apps' | 'capabilities'>;
+type Handlers = Required<Pick<ServerOptions, 'store' | 'tasks' | 'identity' | 'githubLogin'>> & Pick<ServerOptions, 'apps' | 'capabilities' | 'starters'>;
 
-async function handleHttp({ store, tasks, apps, capabilities, identity, githubLogin }: Handlers, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleHttp({ store, tasks, apps, capabilities, starters, identity, githubLogin }: Handlers, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const { pathname } = url;
   const method = req.method ?? 'GET';
@@ -204,6 +209,13 @@ async function handleHttp({ store, tasks, apps, capabilities, identity, githubLo
   }
   if (apps && method === 'POST' && pathname === APPS_BUILD_PATH) {
     return sendJson(res, 201, await apps.buildApp(await readCommand(req, BuildAppCommandSchema), actor));
+  }
+  if (starters && method === 'GET' && pathname === APP_STARTERS_PATH) return sendJson(res, 200, starters.list());
+  if (apps && starters && method === 'POST' && pathname === APP_STARTERS_PATH) {
+    const found = starters.get((await readCommand(req, InstallStarterCommandSchema)).starter);
+    if (!found) throw new TaskError(404, 'No such starter app');
+    const { starter, files } = found;
+    return sendJson(res, 201, apps.createApp({ name: starter.name, prompt: starter.description, files, entry: 'index.html' }, actor));
   }
   if (apps && method === 'POST' && pathname === APPS_PATH) {
     return sendJson(res, 201, apps.createApp(await readCommand(req, CreateAppCommandSchema), actor));

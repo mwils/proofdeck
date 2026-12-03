@@ -1,18 +1,29 @@
-import { useState, type FormEvent } from 'react';
-import { BuildAppCommandSchema, type AppState } from '@proofdeck/shared';
+import { useEffect, useState, type FormEvent } from 'react';
+import { BuildAppCommandSchema, type AppStarter, type AppState, type CreateAppResult } from '@proofdeck/shared';
 import { api } from '../api';
 import { ago } from '../format';
 
-/** Every app, newest activity first, and the box to ask for a new one. Archived apps are listed apart. */
+/** The ready-made apps the daemon offers. Injected, so tests can stand in for it. */
+export interface StarterSource {
+  list(): Promise<AppStarter[]>;
+  install(starter: string): Promise<CreateAppResult>;
+}
+
+const daemonStarters: StarterSource = { list: () => api.appStarters(), install: (starter) => api.installStarter(starter) };
+
+/** Every app, newest activity first, the box to ask for a new one, and ready-made starters. Archived apps are listed apart. */
 export function AppsView({
   apps,
   buildApp = api.buildApp,
+  starters = daemonStarters,
   onBuilt = (appId) => {
     location.hash = `#/app/${appId}`;
   },
 }: {
   apps: Record<string, AppState>;
   buildApp?: typeof api.buildApp;
+  starters?: StarterSource;
+  /** Go to an app that was just built or installed. */
   onBuilt?: (appId: string) => void;
 }) {
   const all = Object.values(apps).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -29,12 +40,13 @@ export function AppsView({
       <BuildForm buildApp={buildApp} onBuilt={onBuilt} />
       {live.length === 0 ? (
         <p className="muted">
-          No apps yet. Ask for one above, or install a folder with an index.html:{' '}
-          <code>pnpm --filter @proofdeck/daemon app:install examples/apps/triage-board</code>
+          No apps yet. Ask for one above, or add a starter below. A folder with an index.html can also be installed
+          with <code>pnpm --filter @proofdeck/daemon app:install &lt;dir&gt;</code>.
         </p>
       ) : (
         <AppList apps={live} label="Apps" />
       )}
+      <Starters source={starters} onInstalled={onBuilt} />
       {archived.length > 0 && (
         <details className="apps-archived">
           <summary>Archived ({archived.length})</summary>
@@ -61,6 +73,63 @@ function AppList({ apps, label }: { apps: AppState[]; label: string }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Ready-made apps, each added with one click as an app of its own. Hidden if the daemon offers none. */
+function Starters({ source, onInstalled }: { source: StarterSource; onInstalled: (appId: string) => void }) {
+  const [starters, setStarters] = useState<AppStarter[]>([]);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let live = true;
+    source.list().then(
+      (list) => live && setStarters(list),
+      () => live && setStarters([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [source]);
+
+  if (starters.length === 0) return null;
+
+  const add = async (id: string) => {
+    setAdding(id);
+    setError(undefined);
+    try {
+      onInstalled((await source.install(id)).appId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The request failed');
+    } finally {
+      setAdding(null);
+    }
+  };
+
+  return (
+    <section className="starters" aria-labelledby="starters-heading">
+      <h2 id="starters-heading">Starters</h2>
+      <p className="muted hint">Ready-made apps. Adding one makes it yours: rename it, or ask for changes, like any app.</p>
+      <ul className="starter-list">
+        {starters.map((starter) => (
+          <li key={starter.id}>
+            <div>
+              <span className="app-list-name">{starter.name}</span>
+              <p className="muted">{starter.description}</p>
+            </div>
+            <button type="button" disabled={adding !== null} onClick={() => void add(starter.id)} aria-label={`Add ${starter.name}`}>
+              {adding === starter.id ? 'Adding…' : 'Add'}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <p className="note warn" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

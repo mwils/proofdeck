@@ -1,0 +1,4 @@
+{
+  "name": "Repo dashboard",
+  "description": "One repository at a glance: agent activity, the areas and files that change most, the riskiest files, and what merged without anyone looking at it. Can ask Claude to summarise the week."
+}

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appBuilds, fold, type Event } from '@proofdeck/shared';
 import { AppView, type AppActions } from './AppView';
-import { AppsView } from './AppsView';
+import { AppsView, type StarterSource } from './AppsView';
 
 afterEach(() => {
   cleanup();
@@ -131,11 +131,13 @@ describe('AppView builds', () => {
   });
 });
 
+const noStarters: StarterSource = { list: () => Promise.resolve([]), install: () => Promise.reject(new Error('none')) };
+
 describe('AppsView', () => {
   it('starts a build from a prompt and goes to the new app', async () => {
     const buildApp = vi.fn(() => Promise.resolve({ appId: 'new', taskId: 't1' }));
     const onBuilt = vi.fn();
-    render(<AppsView apps={{}} buildApp={buildApp} onBuilt={onBuilt} />);
+    render(<AppsView apps={{}} buildApp={buildApp} onBuilt={onBuilt} starters={noStarters} />);
     const build = screen.getByRole('button', { name: 'Build it' });
     expect(build).toHaveProperty('disabled', true);
     fireEvent.change(screen.getByLabelText('Ask for an app'), { target: { value: 'A board of my PRs' } });
@@ -146,14 +148,32 @@ describe('AppsView', () => {
   });
 
   it('lists apps, with archived ones apart', () => {
-    render(<AppsView apps={state.apps} />);
+    render(<AppsView apps={state.apps} starters={noStarters} />);
     expect(screen.getByRole('list', { name: 'Apps' }).textContent).toContain('Triage board');
     expect(screen.getByRole('list', { name: 'Apps' }).textContent).toContain('v2 of 2');
     expect(screen.getByRole('list', { name: 'Archived apps' }).textContent).toContain('Old tool');
   });
 
   it('explains how to add the first app', () => {
-    render(<AppsView apps={{}} />);
-    expect(screen.getByText(/app:install/)).toBeTruthy();
+    render(<AppsView apps={{}} starters={noStarters} />);
+    expect(screen.getByText(/add a starter below/)).toBeTruthy();
+  });
+
+  it('adds a starter as a new app and goes to it', async () => {
+    const install = vi.fn(() => Promise.resolve({ appId: 'started', version: 1 }));
+    const list = () => Promise.resolve([{ id: 'repo-dashboard', name: 'Repo dashboard', description: 'One repository at a glance' }]);
+    const onBuilt = vi.fn();
+    render(<AppsView apps={{}} starters={{ list, install }} onBuilt={onBuilt} />);
+    expect(await screen.findByText('One repository at a glance')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Repo dashboard' }));
+    await waitFor(() => expect(onBuilt).toHaveBeenCalledWith('started'));
+    expect(install).toHaveBeenCalledWith('repo-dashboard');
+  });
+
+  it('shows no starters section when the daemon offers none or cannot be reached', async () => {
+    const list = vi.fn(() => Promise.reject(new Error('down')));
+    render(<AppsView apps={{}} starters={{ list, install: () => Promise.reject(new Error('none')) }} />);
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    expect(screen.queryByRole('heading', { name: 'Starters' })).toBeNull();
   });
 });

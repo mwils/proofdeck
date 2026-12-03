@@ -985,6 +985,40 @@ a.button.primary {
   font-size: 0.85rem;
 }
 
+.starters {
+  margin: 1.5rem 0 1rem;
+}
+
+.starters h2 {
+  font-size: 1rem;
+  margin: 0 0 0.25rem;
+}
+
+.starter-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 0.5rem;
+}
+
+.starter-list li {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 0.7rem 0.9rem;
+}
+
+.starter-list p {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+}
+
 .apps-archived summary {
   cursor: pointer;
   color: var(--muted);

@@ -13,3 +13,4 @@ export { ClaudeCodeModelClient, FakeModelClient, type ModelClient, type Completi
 export { AppManager, type AppManagerOptions } from './appManager';
 export { AppWorkspaces, UnpublishableError } from './appWorkspace';
 export { BundleStore, bundleHash } from './bundleStore';
+export { AppStarters, STARTER_MANIFEST } from './appStarters';

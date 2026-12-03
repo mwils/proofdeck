@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { CreateRunner } from './agentRunner';
 import { AppCapabilities } from './appCapabilities';
+import { AppStarters } from './appStarters';
 import { AppManager } from './appManager';
 import { AppStorage } from './appStorage';
 import { AppWorkspaces } from './appWorkspace';
@@ -71,7 +72,7 @@ const config = loadDaemonConfig(configPath);
 if (config.error) console.warn(config.error);
 const githubLogin = () => config.github.logins[identity.current.id] ?? null;
 
-const server = await startServer({ store, tasks, apps, capabilities, identity, githubLogin, port });
+const server = await startServer({ store, tasks, apps, capabilities, starters: new AppStarters(), identity, githubLogin, port });
 console.log(`proofdeck daemon on http://127.0.0.1:${server.port} (runner: ${runnerKind}, log: ${dbPath})`);
 
 /** The read-only GitHub connector: observe pull requests, mirror their commits, keep their Changes in step. */

@@ -10,6 +10,8 @@ import type { State } from './fold';
  *
  *   POST /apps                          CreateAppCommand          -> CreateAppResult
  *   POST /apps/build                    BuildAppCommand           -> BuildAppResult
+ *   GET  /apps/starters                                           -> AppStarter[]
+ *   POST /apps/starters                 InstallStarterCommand     -> CreateAppResult
  *   POST /apps/:id/refine               RefineAppCommand          -> RefineAppResult
  *   POST /apps/:id/command              AppCommand                -> ActionResult | CreateTaskResult
  *   POST /apps/:id/storage              AppStorageOp              -> AppStorageResult
@@ -34,6 +36,7 @@ import type { State } from './fold';
 export const APPS_PATH = '/apps';
 /** Ask an agent to build a new app. The build is an ordinary task in the app's workspace. */
 export const APPS_BUILD_PATH = '/apps/build';
+export const APP_STARTERS_PATH = '/apps/starters';
 export const APP_SDK_PATH = '/apps/sdk.js';
 export const REPO_FILE_PATH = '/repos/file';
 
@@ -92,6 +95,17 @@ export type CreateAppCommand = z.input<typeof CreateAppCommandSchema>;
 
 export const CreateAppResultSchema = z.object({ appId: z.string().min(1), version: z.number().int().positive() });
 export type CreateAppResult = z.infer<typeof CreateAppResultSchema>;
+
+/** A ready-made app proofdeck ships with, installed as is rather than built by an agent. */
+export const AppStarterSchema = z.object({
+  id: z.string().regex(/^[a-z0-9-]+$/),
+  name: z.string().min(1).max(100),
+  description: z.string().max(1000),
+});
+export type AppStarter = z.infer<typeof AppStarterSchema>;
+
+export const InstallStarterCommandSchema = z.object({ starter: AppStarterSchema.shape.id });
+export type InstallStarterCommand = z.infer<typeof InstallStarterCommandSchema>;
 
 export const PublishAppVersionCommandSchema = z.object(bundle).refine(entryInFiles, entryMessage);
 export type PublishAppVersionCommand = z.input<typeof PublishAppVersionCommandSchema>;

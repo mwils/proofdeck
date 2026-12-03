@@ -103,9 +103,14 @@ Generated mini-apps: small static web apps that run beside proofdeck.
   (`daemon/src/modelClient.ts`), the only place outside the AgentRunner
   implementations that starts a vendor CLI. Calls have no tools, and at most
   two run at once.
+- Starters: each folder in `examples/apps/` with a `.starter.json` (name,
+  description) and an index.html is offered on the Apps page
+  (`GET`/`POST /apps/starters`, `daemon/src/appStarters.ts`). Adding one
+  publishes its files as a new app, the same as any other version; after
+  that it is an ordinary app with no tie to its folder.
+  appStarters.test.ts checks every shipped starter is a publishable bundle.
 - Apps can also be installed from a folder with
-  `pnpm --filter @proofdeck/daemon app:install <dir>`. `examples/apps/` holds
-  samples.
+  `pnpm --filter @proofdeck/daemon app:install <dir>`.
 
 ## Commands
 
